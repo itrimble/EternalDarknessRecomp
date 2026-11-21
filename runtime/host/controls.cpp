@@ -138,6 +138,9 @@ std::atomic<Uint64> g_last_press{0};
 bool g_ff_was = false;
 bool g_ff_from_play = false;
 SDL_Gamepad* g_pad = nullptr;
+// The device used last, so prompts follow it. Turning a controller on switches
+// to that pad. One that was already connected does not hide the keys.
+bool g_keyboard_last = false;
 
 int g_capture = -1;         // action waiting for an input, or -1
 Uint64 g_capture_deadline = 0;
@@ -164,6 +167,22 @@ SDL_Gamepad* gamepad() {
     if (ids != nullptr && count > 0)
         g_pad = SDL_OpenGamepad(ids[0]);
     SDL_free(ids);
+    // Just appeared (it was off, or this is the first open). Prompts follow it
+    // until a key is pressed. An already-open pad returns above, so typing
+    // still keeps the keyboard sheet.
+    if (g_pad != nullptr) {
+        g_keyboard_last = false;
+        const SDL_JoystickID id = SDL_GetGamepadID(g_pad);
+        static SDL_JoystickID logged = 0;
+        if (id != logged) {
+            logged = id;
+            const char* name = SDL_GetGamepadName(g_pad);
+            std::fprintf(stderr, "[glyphs] controller on: %s, vendor %04x, product %04x, type %d\n",
+                         name != nullptr ? name : "controller", SDL_GetGamepadVendor(g_pad),
+                         SDL_GetGamepadProduct(g_pad), static_cast<int>(SDL_GetGamepadType(g_pad)));
+            std::fflush(stderr);
+        }
+    }
     return g_pad;
 }
 
@@ -678,10 +697,6 @@ void custom_from(int layout) {
     g_settings.target_toggle[kCustom] = g_settings.target_toggle[layout];
     g_settings.stick_deadzone[kCustom] = g_settings.stick_deadzone[layout];
 }
-
-// The device used last, keyboard or controller, so the game's prompts show
-// that one's buttons (a controller left plugged in does not hide the keys).
-bool g_keyboard_last = false;
 
 void note_last_device(SDL_Gamepad* pad) {
     int count = 0;

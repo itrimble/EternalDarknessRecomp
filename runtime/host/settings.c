@@ -7,6 +7,7 @@
 #include "gxruntime/aurora_backend.h"
 #endif
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,10 +31,13 @@ Settings g_settings = {
     .hdr_paper = 140,  // the PS5's own SDR picture
 #endif
     .hdr_black = 0,
+    .brightness = 50,
     .window_mode = 2,  // fullscreen, as before the window-mode setting
     .window_w = 960,
     .window_h = 600,
     .fps_counter = false,
+    .system_illusions = 0,  // the game's own effects; modern is opt-in
+    .illusion_style = 0,
     .music_volume = 100,
     .effects_volume = 100,
     .audio_buffer_ms = 60,
@@ -134,6 +138,8 @@ void settings_load(void) {
             g_settings.hdr_paper = clamp_int(n, 60, 400);
         else if (strcmp(key, "hdr_black") == 0)
             g_settings.hdr_black = clamp_int(n, -10, 10);
+        else if (strcmp(key, "brightness") == 0)
+            g_settings.brightness = clamp_int(n, 0, 100);
         else if (strcmp(key, "window_mode") == 0) {
             g_settings.window_mode = clamp_int(n, 0, 2);
             saw_window_mode = 1;
@@ -145,6 +151,10 @@ void settings_load(void) {
             g_settings.window_mode = n != 0 ? 2 : 0;
         else if (strcmp(key, "fps_counter") == 0)
             g_settings.fps_counter = n != 0;
+        else if (strcmp(key, "system_illusions") == 0)
+            g_settings.system_illusions = n != 0 ? 1 : 0;
+        else if (strcmp(key, "illusion_style") == 0)
+            g_settings.illusion_style = clamp_int(n, 0, 5);
         else if (strcmp(key, "music_volume") == 0)
             g_settings.music_volume = clamp_int(n, 0, 100);
         else if (strcmp(key, "effects_volume") == 0)
@@ -210,12 +220,15 @@ void settings_save(void) {
     fprintf(f, "hdr_peak = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper = %d\n", g_settings.hdr_paper);
     fprintf(f, "hdr_black = %d\n", g_settings.hdr_black);
+    fprintf(f, "brightness = %d\n", g_settings.brightness);
     fprintf(f, "window_mode = %d\n", g_settings.window_mode);
     fprintf(f, "window_w = %d\n", g_settings.window_w);
     fprintf(f, "window_h = %d\n", g_settings.window_h);
     // Older builds read this. Fullscreen is mode 2; windowed and borderless are off.
     fprintf(f, "fullscreen = %d\n", g_settings.window_mode == 2 ? 1 : 0);
     fprintf(f, "fps_counter = %d\n", g_settings.fps_counter ? 1 : 0);
+    fprintf(f, "system_illusions = %d\n", g_settings.system_illusions);
+    fprintf(f, "illusion_style = %d\n", g_settings.illusion_style);
     fprintf(f, "music_volume = %d\n", g_settings.music_volume);
     fprintf(f, "effects_volume = %d\n", g_settings.effects_volume);
     fprintf(f, "controls_layout = %d\n", g_settings.controls_layout);
@@ -315,6 +328,7 @@ void settings_apply_graphics(void) {
     // (about 7/255 of SDR) to black, the most that looked right on an OLED.
     dol_aurora_set_hdr_levels((float)g_settings.hdr_paper, (float)g_settings.hdr_peak,
                               (float)g_settings.hdr_black * 0.0002f);
+    dol_aurora_set_picture_gain(settings_picture_gain());
     // Highlights up to 3.5x SDR white, 4x with ambient occlusion (which
     // darkens the room round them). The PS5 (HDR10, SDR white at 140 nits to
     // match the console's own SDR picture) goes to 5x and 6x: about 700 and
@@ -325,4 +339,13 @@ void settings_apply_graphics(void) {
     dol_aurora_set_hdr_highlight(g_settings.ssao != 0 ? 3.0f : 2.5f);
 #endif
 #endif
+}
+
+float settings_picture_gain(void) {
+    // 0 is black, 50 the picture as it is, and the top half is exposure:
+    // 100 is twice the light.
+    const int b = clamp_int(g_settings.brightness, 0, 100);
+    if (b <= 50)
+        return b / 50.f;
+    return powf(2.f, (b - 50) / 50.f);
 }

@@ -25,6 +25,10 @@ void insanity_imgui_init(void);
 // "linux", "deck" or "ps5" (ED_INSANITY_PLATFORM shows another's).
 const char* insanity_platform_name(void);
 
+// True once, after Escape or Start dismissed an illusion. The menu must not
+// treat that same hold as opening the pause menu or photo mode.
+bool insanity_swallow_menu_keys(void);
+
 #ifdef __cplusplus
 }
 

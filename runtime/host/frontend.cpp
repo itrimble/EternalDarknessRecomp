@@ -320,6 +320,8 @@ Screen g_screen = Screen::Launcher;
 Screen g_options_return = Screen::Launcher;
 std::vector<Row> g_rows;
 int g_selected = 0;
+// Returning to Options from Controls: select this row after the spread is built.
+std::string g_options_return_label;
 bool g_close = false;      // leave the current menu loop
 bool g_play = false;       // launcher result
 std::vector<Disc> g_discs;
@@ -584,7 +586,7 @@ namespace enhancement {
 enum { kGlow, kOcclusion, kHdr, kShadows, kHdTextures, kFiltering, kCount };
 const char* const kNames[kCount] = {"Glow", "Ambient occlusion", "HDR", "Baked shadows", "Textures",
                                     "Texture filtering"};
-const char* const kLevels[] = {"Off", "Soft", "Strong"};
+const char* const kLevels[] = {"Original", "Soft", "Strong"};
 
 bool available(int which) {
     if (which == kHdr)
@@ -601,7 +603,7 @@ std::string value(int which) {
     case kHdr: return available(which) ? on_off(g_settings.hdr) : "Not on this display";
     case kShadows: return g_settings.sharp_shadows ? "Sharp" : "Original";
     case kHdTextures: return available(which) ? (g_settings.hd_textures ? "HD" : "Original") : "No pack";
-    case kFiltering: return g_settings.anisotropy <= 1 ? "Off" : std::to_string(g_settings.anisotropy) + "x";
+    case kFiltering: return g_settings.anisotropy <= 1 ? "Original" : std::to_string(g_settings.anisotropy) + "x";
     default: return "";
     }
 }
@@ -628,18 +630,10 @@ void change(int which, int dir) {
     settings_apply_graphics();
 }
 
-const char* const kNotes[kCount] = {
-    "Lamps, flames, magick and glowing runes give off a soft haze of light.",
-    "Corners, creases and the ground round feet darken where light can't reach, worked out from depth each frame.",
-    "On an HDR display, glowing light shines brighter than white.",
-    "The rooms' light and shadow: Sharp upscales it as each room loads, Original keeps the disc's soft, blocky maps.",
-    "Original is the art on the disc. HD is the upgraded pack in your textures folder.",
-    "With the HD textures, floors and walls at a slant stay sharp into the distance. 16x is the sharpest.",
-};
-
 }  // namespace enhancement
 
 void run_hdr_calibration(int first_step);
+void run_brightness();
 
 // Where a texture pack goes, short enough for a note: the Mac's folder (in
 // Library, hidden) spelled out from ~, the PS5's fixed one, else the folder
@@ -768,12 +762,12 @@ void log_display_modes() {
     std::fprintf(stderr, "\n");
 }
 
+// Options is one two-page spread. Every setting is on the book. Controls
+// and button mapping stay their own pages, because those lists are long.
+void open_page(Screen screen);
+
 void build_options() {
     static const char* const kAspect[] = {"16:9", "4:3", "16:9", "16:9", "21:9", "32:9"};
-    // Each resolution as the pixels it draws at, for the display shape in use:
-    // the window's own, or a standard height at 4:3 or 16:9. The shape comes
-    // from the choice itself: the renderer takes a new aspect at its next
-    // present, after these rows are built, so its own value lags one change.
     const float display_aspect = g_settings.aspect == 1   ? 4.f / 3.f
                                  : g_settings.aspect == 4 ? 21.f / 9.f
                                  : g_settings.aspect == 5 ? 32.f / 9.f
@@ -797,7 +791,7 @@ void build_options() {
         return std::to_string(w) + "\u00d7" + std::to_string(h);
     };
 #ifdef __PROSPERO__
-    const char* const kNative = "Screen (";  // no window on a console
+    const char* const kNative = "Screen (";
 #else
     const char* const kNative = g_settings.window_mode != 0 ? "Native (" : "Window (";
 #endif
@@ -826,8 +820,7 @@ void build_options() {
                                 ? g_settings.window_mode : 0;
     Row full{"Window", kWindowModes[window_mode]};
     full.section = "I \u00b7 Display";
-    full.note = "Windowed is a resizable window and keeps its size. Borderless fills the "
-                "screen with no frame. Fullscreen covers the display.";
+    full.note = "Windowed keeps its size. Borderless and fullscreen fill this screen. Applies at once.";
     full.change = [](int dir) {
         int mode = g_settings.window_mode;
         cycle(mode, 3, dir);
@@ -839,15 +832,10 @@ void build_options() {
 
     Row scale{"Resolution", scale_value};
 #ifdef __PROSPERO__
-    // The PS5 has no window: the picture always fills the screen, so no
-    // Fullscreen row, and the section starts here.
     scale.section = "I \u00b7 Display";
-#endif
-#ifdef __PROSPERO__
-    scale.note = "Screen draws at your TV's own resolution; the others draw at that size and scale to fit.";
+    scale.note = "Screen is the TV's own picture. The others draw at that size and scale to fit.";
 #else
-    scale.note = "Window draws at this window's pixels. 720p, 1080p, 1440p and 4K are internal "
-                 "pictures, scaled to fit, so 4K does not need a 4K display.";
+    scale.note = "The picture inside the window, scaled to fit. A taller one is sharper. Applies at once.";
 #endif
     scale.change = [heights](int dir) {
         int at = 0;
@@ -860,11 +848,6 @@ void build_options() {
     };
     g_rows.push_back(scale);
 
-    // Frames in between the game's own 60 a second (the renderer blends the
-    // last two) on a faster screen. The choices are the screen's: its rate,
-    // measured as the options open (so a refresh rate changed meanwhile shows
-    // here), and in fullscreen on a PC every faster rate the display has,
-    // which it is switched to.
     int choices[8];
     const int count = dol_aurora_frame_rate_choices(choices, 8);
     const int screen_hz = dol_aurora_screen_refresh();
@@ -878,49 +861,38 @@ void build_options() {
     const auto rate_label = [](int hz) {
         return hz == 0 ? std::string("Variable") : std::to_string(hz);
     };
-    bool has_variable = false;
-    for (int i = 0; i < count; i++)
-        if (choices[i] == 0)
-            has_variable = true;
     Row rate{"Frame rate", rate_label(shown)};
-    rate.enabled = faster;
+    // One rate stays a normal line. Arrows appear only when left and right can move it.
     if (shown == 0) {
-        rate.note = "The game still steps 60 times a second. Pictures follow this display, from its "
-                    "slowest rate to its fastest, with a blended frame in between when it is faster.";
-    } else if (faster && has_variable) {
-        rate.note = "Above 60, frames are drawn between the game's own, blended from the last two: "
-                    "smoother motion, at most one game frame more delay. Variable follows a display "
-                    "that can change its rate, instead of locking one number.";
+        rate.note = "The game steps at 60. Pictures follow this display, from its slowest rate to its fastest.";
     } else if (faster) {
-        rate.note = "Above 60, frames are drawn between the game's own, blended from the last two: "
-                    "smoother motion, at most one game frame more delay.";
+        rate.note = "The game steps at 60. Above that, pictures are blended between steps. It does not run faster.";
     } else {
 #ifdef __PROSPERO__
-        rate.note = "Your TV is running at 60 Hz. 120 needs a TV that takes 120 Hz, with Enable 120 Hz "
-                    "Output on in the PS5's Screen and Video settings.";
+        rate.note = "This TV is 60 Hz. The game steps at 60. 120 needs that output on in Screen and Video.";
 #else
+        const std::string hz = std::to_string(screen_hz);
         rate.note = std::getenv("SteamDeck") != nullptr
-                        ? std::string("Your screen is running at 60 Hz. On a Steam Deck OLED, set Refresh "
-                                      "Rate to 90 in Steam's Performance menu, then open Options again.")
-                        : "Your screen is running at " + std::to_string(screen_hz) +
-                              " Hz: smoother motion needs a faster one.";
+                        ? "This screen is " + hz + " Hz. The game steps at 60. A Deck OLED can use 90 in Steam's menu."
+                        : "This screen is " + hz + " Hz. The game steps at 60. A faster screen adds pictures between steps.";
 #endif
     }
-    rate.change = [choices, count, shown](int dir) {
-        int at = count - 1;
-        for (int i = 0; i < count; i++)
-            if (choices[i] == shown)
-                at = i;
-        cycle(at, count, dir);
-        g_settings.frame_rate = choices[at];
-        g_settings.variable_refresh = choices[at] == 0 ? 1 : 0;
-        changed();
-    };
+    if (faster) {
+        rate.change = [choices, count, shown](int dir) {
+            int at = count - 1;
+            for (int i = 0; i < count; i++)
+                if (choices[i] == shown)
+                    at = i;
+            cycle(at, count, dir);
+            g_settings.frame_rate = choices[at];
+            g_settings.variable_refresh = choices[at] == 0 ? 1 : 0;
+            changed();
+        };
+    }
     g_rows.push_back(rate);
 
     Row aspect{"Aspect ratio", kAspect[g_settings.aspect]};
-    aspect.note = "16:9 is the game's own widescreen view. 21:9 and 32:9 widen that view and move "
-                  "the side prompts out to the screen's edges.";
+    aspect.note = "4:3 and 16:9 are the game's own. 21:9 and 32:9 widen that view. Applies at once.";
     aspect.change = [](int dir) {
         static const int kChoices[] = {1, 2, 4, 5};  // 4:3, 16:9, 21:9, 32:9
         int at = 1;
@@ -933,30 +905,45 @@ void build_options() {
     };
     g_rows.push_back(aspect);
 
-
     {
         using namespace enhancement;
-        Row hdr{kNames[kHdr], value(kHdr)};
-        hdr.enabled = available(kHdr);
-        hdr.note = available(kHdr) ? kNotes[kHdr]
-                                   : "Needs an HDR display (on a Mac, its XDR screen or an HDR monitor).";
-        hdr.change = [](int dir) { change(kHdr, dir); };
-        g_rows.push_back(hdr);
-        // Only where HDR can be on: elsewhere it would be one more dead row.
-        if (available(kHdr)) {
-            Row calibrate{"Calibrate HDR"};
-            calibrate.enabled = g_settings.hdr;
-            calibrate.value = std::to_string(g_settings.hdr_peak) + " nits peak";
-            calibrate.note = g_settings.hdr ? "Three steps for your display: the brightest it shows, how bright "
-                                              "the picture is, and where black begins."
-                                            : "Turn HDR on to calibrate it.";
-            calibrate.activate = [] { run_hdr_calibration(0); };
-            g_rows.push_back(calibrate);
+        Row textures{kNames[kHdTextures], value(kHdTextures)};
+        textures.section = "II \u00b7 Picture";
+        textures.enabled = available(kHdTextures);
+        if (available(kHdTextures)) {
+            textures.note = "Original is the disc. HD is the pack (" + std::to_string(texpack_count()) +
+                            " images). The picture asks again at once.";
+        } else {
+            const std::string where = "No pack installed. Put tex1_ files in " + pack_place() + ".";
+            textures.note = where.size() <= 110 ? where : "No pack installed, so this stays the art on the disc.";
         }
+        textures.change = [](int dir) { change(kHdTextures, dir); };
+        g_rows.push_back(textures);
+
+        Row filtering{kNames[kFiltering], value(kFiltering)};
+        filtering.note = "Original keeps the game's sampling. 2x to 16x add samples on a slope. Applies at once.";
+        filtering.change = [](int dir) { change(kFiltering, dir); };
+        g_rows.push_back(filtering);
     }
 
+    static const char* const kGameFont[] = {"Sharp", "Tome", "Original"};
+    const int font_at = g_settings.game_font >= 0 && g_settings.game_font <= 2 ? g_settings.game_font : 0;
+    Row font{"Game text", kGameFont[font_at]};
+    font.note = "Sharp redraws the lettering. Tome uses old type. Original is the disc. Applies at once.";
+    font.change = [](int dir) {
+        if (g_settings.game_font < 0 || g_settings.game_font > 2)
+            g_settings.game_font = 0;
+        cycle(g_settings.game_font, 3, dir);
+    };
+    g_rows.push_back(font);
+
+    Row bright{"Brightness", std::to_string(std::clamp(g_settings.brightness, 0, 100)) + "%"};
+    bright.note = "The game's own dark room. Fifty leaves the picture as it is.";
+    bright.activate = [] { run_brightness(); };
+    g_rows.push_back(bright);
+
     Row music{"Music", std::to_string(g_settings.music_volume) + "%"};
-    music.section = "II \u00b7 Sound";
+    music.section = "III \u00b7 Sound";
     music.note = "Music streamed from the disc.";
     music.change = [](int dir) {
         g_settings.music_volume = std::clamp(g_settings.music_volume + dir * 10, 0, 100);
@@ -970,39 +957,46 @@ void build_options() {
     };
     g_rows.push_back(effects);
 
-    // Graphics: the enhancements, most visible first (HDR is with Display).
     {
         using namespace enhancement;
-        static const int kOrder[] = {kHdTextures, kShadows, kFiltering, kOcclusion, kGlow};
-        for (int which : kOrder) {
-            Row r{kNames[which], value(which)};
-            if (which == kHdTextures)
-                r.section = "III \u00b7 Graphics";
-            r.page = 1;
-            r.enabled = available(which);
-            r.note = kNotes[which];
-            if (which == kHdTextures)
-                r.note = available(which) ? "Original is the art on the disc. HD is the upgraded pack (" +
-                                                std::to_string(texpack_count()) + " images)."
-                                          : "Put a texture pack (Dolphin's tex1_ files) in " + pack_place() + ".";
-            r.change = [which](int dir) { change(which, dir); };
-            g_rows.push_back(r);
+        Row shadows{kNames[kShadows], value(kShadows)};
+        shadows.section = "IV \u00b7 Light";
+        shadows.page = 1;
+        shadows.note = "Original is the disc. Sharp rebuilds a room as it loads; one already open stays.";
+        shadows.change = [](int dir) { change(kShadows, dir); };
+        g_rows.push_back(shadows);
+
+        Row occlusion{kNames[kOcclusion], value(kOcclusion)};
+        occlusion.page = 1;
+        occlusion.note = "Added darkening in corners. Original adds none. Applies at once.";
+        occlusion.change = [](int dir) { change(kOcclusion, dir); };
+        g_rows.push_back(occlusion);
+
+        Row glow{kNames[kGlow], value(kGlow)};
+        glow.page = 1;
+        glow.note = "Added haze on lamps and magick. Original leaves it off. Applies at once.";
+        glow.change = [](int dir) { change(kGlow, dir); };
+        g_rows.push_back(glow);
+
+        Row hdr{kNames[kHdr], value(kHdr)};
+        hdr.page = 1;
+        hdr.enabled = available(kHdr);
+        hdr.note = available(kHdr) ? "An SDR picture shown brighter than white. Not the game's own HDR. Applies at once."
+                                   : "Needs an HDR display (on a Mac, its XDR screen or an HDR monitor).";
+        hdr.change = [](int dir) { change(kHdr, dir); };
+        g_rows.push_back(hdr);
+        if (available(kHdr)) {
+            Row calibrate{"Calibrate HDR"};
+            calibrate.page = 1;
+            calibrate.enabled = g_settings.hdr;
+            calibrate.value = std::to_string(g_settings.hdr_peak) + " nits peak";
+            calibrate.note = g_settings.hdr
+                                 ? "Three steps: the brightest white, how bright the picture is, and where black begins."
+                                 : "Turn HDR on to calibrate it.";
+            calibrate.activate = [] { run_hdr_calibration(0); };
+            g_rows.push_back(calibrate);
         }
     }
-
-    // Controls: the layout here, everything else (vibration, hold or toggle,
-    // deadzone, mapping) a page of its own.
-    Row controls_row = layout_row();
-    controls_row.label = "Controls";
-    controls_row.section = "IV \u00b7 Controls";
-    controls_row.page = 1;
-    controls_row.note = "Left and right: the button layout. A: vibration, hold or toggle, "
-                        "stick deadzone, look inversion and button mapping.";
-    controls_row.activate = [] {
-        g_screen = Screen::Controls;
-        g_selected = 0;
-    };
-    g_rows.push_back(controls_row);
 
     static const char* const kCameraNotes[] = {
         "The game's own fixed cameras.",
@@ -1012,7 +1006,7 @@ void build_options() {
         "Through Alex's eyes: the right stick looks around, and up on the left stick walks where you look. "
         "It holds still while you aim."};
     Row camera{"Camera", camera_mode_name(g_settings.camera)};
-    camera.section = "V \u00b7 Game";
+    camera.section = "V \u00b7 Play";
     camera.page = 1;
     camera.note = kCameraNotes[g_settings.camera];
     camera.change = [](int dir) {
@@ -1026,19 +1020,49 @@ void build_options() {
     };
     g_rows.push_back(camera);
 
-    static const char* const kGameFont[] = {"Sharp", "Tome", "Original"};
-    Row font{"Game text", kGameFont[g_settings.game_font]};
-    font.page = 1;
-    font.note = "The game's own lettering: Sharp redraws it crisply, Tome in old "
-                "typefaces, Original as on the disc.";
-    font.change = [](int dir) { cycle(g_settings.game_font, 3, dir); };
-    g_rows.push_back(font);
-
     Row fps{"FPS counter", on_off(g_settings.fps_counter)};
     fps.page = 1;
     fps.note = "Frames per second in the corner of the screen.";
     fps.change = [](int) { g_settings.fps_counter = !g_settings.fps_counter; };
     g_rows.push_back(fps);
+
+    Row controls_row = layout_row();
+    controls_row.label = "Controls";
+    controls_row.page = 1;
+    controls_row.note = "Left and right: the button layout. A opens vibration, hold or toggle, "
+                        "the stick, and button mapping.";
+    controls_row.activate = [] { open_page(Screen::Controls); };
+    g_rows.push_back(controls_row);
+
+    const int illusions = g_settings.system_illusions != 0 ? 1 : 0;
+    Row mode{"System-failure illusions", illusions != 0 ? "Modern" : "Original"};
+    mode.section = "VI \u00b7 Illusions";
+    mode.page = 1;
+    mode.note = illusions != 0
+                    ? "In this window only, from the next roll. Not your computer or saves. Hold Escape to dismiss."
+                    : "The game's own presentation. Modern is fictional failures in this window, from the next roll.";
+    mode.change = [](int dir) {
+        int v = g_settings.system_illusions != 0 ? 1 : 0;
+        cycle(v, 2, dir);
+        g_settings.system_illusions = v;
+        std::fprintf(stderr, "[insanity] presentation: %s\n",
+                     v == 0 ? "original, the game's own effects" : "modern, fictional failures inside the window");
+    };
+    g_rows.push_back(mode);
+
+    static const char* const kStyles[] = {"Auto", "macOS", "Windows", "Linux", "Handheld", "PlayStation"};
+    const int style = std::clamp(g_settings.illusion_style, 0, 5);
+    Row look{"Failure style", kStyles[style]};
+    look.page = 1;
+    look.note = "Used when Modern is on. Auto matches this computer. Type follows the choice next launch.";
+    look.change = [](int dir) {
+        static const char* const kNames[] = {"Auto", "macOS", "Windows", "Linux", "Handheld", "PlayStation"};
+        int v = std::clamp(g_settings.illusion_style, 0, 5);
+        cycle(v, 6, dir);
+        g_settings.illusion_style = v;
+        std::fprintf(stderr, "[insanity] failure style: %s (type follows at the next launch)\n", kNames[v]);
+    };
+    g_rows.push_back(look);
 
     if (g_options_return == Screen::Launcher && !g_disc_on_main) {
         Row disc = disc_row();
@@ -1055,6 +1079,11 @@ void build_options() {
         g_selected = 0;
     };
     g_rows.push_back(back);
+}
+
+void open_page(Screen screen) {
+    g_screen = screen;
+    g_selected = 0;
 }
 
 void build_controls() {
@@ -1121,6 +1150,7 @@ void build_controls() {
     back.gap = true;
     back.activate = [] {
         g_screen = Screen::Options;
+        g_options_return_label = "Controls";
         g_selected = 0;
     };
     g_rows.push_back(back);
@@ -1485,14 +1515,14 @@ std::string menu_hint() {
 void render() {
     if (g_doc == nullptr)
         return;
-    const char* heading = g_screen == Screen::Launcher   ? ""
-                          : g_screen == Screen::Play     ? "Load Game"
-                          : g_screen == Screen::Options  ? "Options"
-                          : g_screen == Screen::Controls ? "Controls"
-                          : g_screen == Screen::Mapping  ? "Button Mapping"
-                          : g_screen == Screen::Problem  ? g_problem_heading.c_str()
-                          : g_screen == Screen::Debug    ? "Debug"
-                                                         : "Paused";
+    const char* heading = g_screen == Screen::Launcher        ? ""
+                          : g_screen == Screen::Play          ? "Load Game"
+                          : g_screen == Screen::Options       ? "Options"
+                          : g_screen == Screen::Controls      ? "Controls"
+                          : g_screen == Screen::Mapping       ? "Button Mapping"
+                          : g_screen == Screen::Problem       ? g_problem_heading.c_str()
+                          : g_screen == Screen::Debug         ? "Debug"
+                                                              : "Paused";
     g_doc->GetElementById("heading")->SetInnerRML(heading);
     std::string rml[2];
     bool spread = false;
@@ -1516,9 +1546,14 @@ void render() {
         if (!r.value_rml.empty())
             out += "<span class=\"leader\"></span><span class=\"value\">" + r.value_rml +
                    "</span>";
-        else if (!r.value.empty())
-            out += "<span class=\"leader\"></span><span class=\"value\">" +
-                   escape(r.value) + "</span>";
+        else if (!r.value.empty()) {
+            // Left and right change this. Show the arrows only when they do.
+            std::string shown = r.value;
+            if (r.change && (r.enabled || r.browse) && shown.find("\u2039") == std::string::npos)
+                shown = "\u2039 " + shown + " \u203a";
+            out += "<span class=\"leader\"></span><span class=\"value\">" + escape(shown) +
+                   "</span>";
+        }
         out += "</div>";
     }
     g_doc->GetElementById("menu0")->SetInnerRML(rml[0]);
@@ -1539,11 +1574,10 @@ void render() {
     // The mapping list is long: tighten the rows.
     g_doc->SetClass("compact", g_screen == Screen::Mapping);
     // Over the game the page lies on the dimmed, paused frame.
+    const bool options_tree = g_screen == Screen::Options || g_screen == Screen::Controls ||
+                              g_screen == Screen::Mapping;
     g_doc->SetClass("overlay", g_screen == Screen::InGame || g_screen == Screen::Problem || g_screen == Screen::Debug ||
-                                   ((g_screen == Screen::Options ||
-                                     g_screen == Screen::Controls ||
-                                     g_screen == Screen::Mapping) &&
-                                    g_options_return == Screen::InGame));
+                                   (options_tree && g_options_return == Screen::InGame));
 }
 
 void build_rows() {
@@ -1557,6 +1591,15 @@ void build_rows() {
     case Screen::InGame: build_in_game(); break;
     case Screen::Problem: build_problem(); break;
     case Screen::Debug: build_debug(); break;
+    }
+    if (!g_options_return_label.empty() && g_screen == Screen::Options) {
+        for (int i = 0; i < static_cast<int>(g_rows.size()); i++) {
+            if (g_rows[i].label == g_options_return_label) {
+                g_selected = i;
+                break;
+            }
+        }
+        g_options_return_label.clear();
     }
     if (g_selected >= static_cast<int>(g_rows.size()))
         g_selected = 0;
@@ -1592,6 +1635,7 @@ void go_back() {
         break;
     case Screen::Controls:
         g_screen = Screen::Options;
+        g_options_return_label = "Controls";
         g_selected = 0;
         break;
     case Screen::Mapping:
@@ -1803,6 +1847,18 @@ bool run_menu() {
     // Ignore whatever is still held from before the menu opened.
     bool pressed[kButtonCount];
     g_input.poll(pressed);
+    // ED_BRIGHTNESS_OPEN=1 (testing): the book opens straight onto the slider.
+    if (g_screen == Screen::Options) {
+        if (const char* bounce = std::getenv("ED_BRIGHTNESS_OPEN");
+            bounce != nullptr && bounce[0] != '\0' && bounce[0] != '0') {
+            unsetenv("ED_BRIGHTNESS_OPEN");
+            for (int i = 0; i < static_cast<int>(g_rows.size()); i++)
+                if (g_rows[i].label == "Brightness")
+                    g_selected = i;
+            run_brightness();
+            build_rows();
+        }
+    }
     bool open = true;
     while (!g_close) {
         update_cursor(true);
@@ -1870,10 +1926,15 @@ bool run_menu() {
                          g_selected, g_close);
         if (g_close)
             break;
-        static Uint64 refresh = 0;
-        if ((g_screen == Screen::Controls || g_screen == Screen::Mapping) &&
-            SDL_GetTicks() > refresh) {
-            refresh = SDL_GetTicks() + 500;  // controller plugged in / out
+        // A controller turned on while this book is open: the footer and the
+        // mapping icons follow it. Options used to stay on the letters until
+        // the next key.
+        const char* family = controls::pad_family();
+        const std::string pad_now = std::string(family != nullptr ? family : "-") + "\n" +
+                                    controls::controller_name();
+        static std::string pad_shown;
+        if (pad_now != pad_shown) {
+            pad_shown = pad_now;
             dirty = true;
         }
         if (insanity::menu_frame(g_screen == Screen::InGame))
@@ -1961,13 +2022,20 @@ extern "C" bool frontend_run_launcher(const char* default_iso, char* iso_out,
                        g_discs[g_disc].path == g_settings.disc);
     g_screen = Screen::Launcher;
     g_selected = g_disc_on_main && disc_playable() ? 1 : 0;
-    // ED_MENU_OPEN=options, controls or mapping[,row] (testing): the launcher opens on
-    // that page, at that row.
+    // ED_MENU_OPEN=page[,row] (testing): the launcher opens on that page.
+    // page is options, controls or mapping. Older names (graphics, display,
+    // image, lighting, colour, accessibility) open the options spread.
     if (const char* page = std::getenv("ED_MENU_OPEN"); page != nullptr) {
         g_options_return = Screen::Launcher;
-        g_screen = std::strncmp(page, "controls", 8) == 0  ? Screen::Controls
-                   : std::strncmp(page, "mapping", 7) == 0 ? Screen::Mapping
-                                                           : Screen::Options;
+        auto opens = [&](const char* name) {
+            const size_t n = std::strlen(name);
+            return std::strncmp(page, name, n) == 0 && (page[n] == '\0' || page[n] == ',');
+        };
+        g_screen = Screen::Options;
+        if (opens("controls"))
+            g_screen = Screen::Controls;
+        else if (opens("mapping"))
+            g_screen = Screen::Mapping;
         const char* comma = std::strchr(page, ',');
         g_selected = comma != nullptr ? std::atoi(comma + 1) : 0;
     }
@@ -2255,6 +2323,368 @@ void run_hdr_calibration(int first_step = 0) {
     dol_aurora_set_hdr_pattern(0);
     settings_save();
     if (open)
+        g_doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::Document);
+}
+
+// Lanczos-3. The pack's room is already the sharp one. Shrinking it and letting
+// the window stretch that copy is what made the slider soft, so the screen
+// keeps those pixels and resamples up until a retina window is sampling down.
+float bright_lanczos(float x) {
+    x = std::fabs(x);
+    if (x < 1e-6f)
+        return 1.f;
+    if (x >= 3.f)
+        return 0.f;
+    const float pix = 3.14159265f * x;
+    return std::sin(pix) * std::sin(pix / 3.f) / (pix * pix / 3.f);
+}
+
+void bright_scale(const uint8_t* src, int sw, int sh, std::vector<uint8_t>* dst, int dw, int dh) {
+    std::vector<float> horiz(static_cast<size_t>(dw) * sh * 3);
+    for (int y = 0; y < sh; y++) {
+        for (int x = 0; x < dw; x++) {
+            const float src_x = (x + 0.5f) * static_cast<float>(sw) / static_cast<float>(dw) - 0.5f;
+            const int center = static_cast<int>(std::floor(src_x));
+            float acc[3] = {};
+            float weight = 0.f;
+            for (int i = -2; i <= 3; i++) {
+                const int sx = center + i;
+                if (sx < 0 || sx >= sw)
+                    continue;
+                const float w = bright_lanczos(src_x - static_cast<float>(sx));
+                const uint8_t* p = src + (static_cast<size_t>(y) * sw + sx) * 4;
+                acc[0] += w * p[0];
+                acc[1] += w * p[1];
+                acc[2] += w * p[2];
+                weight += w;
+            }
+            float* o = horiz.data() + (static_cast<size_t>(y) * dw + x) * 3;
+            const float inv = weight != 0.f ? 1.f / weight : 0.f;
+            o[0] = acc[0] * inv;
+            o[1] = acc[1] * inv;
+            o[2] = acc[2] * inv;
+        }
+    }
+    dst->assign(static_cast<size_t>(dw) * dh * 4, 255);
+    for (int y = 0; y < dh; y++) {
+        const float src_y = (y + 0.5f) * static_cast<float>(sh) / static_cast<float>(dh) - 0.5f;
+        const int center = static_cast<int>(std::floor(src_y));
+        for (int x = 0; x < dw; x++) {
+            float acc[3] = {};
+            float weight = 0.f;
+            for (int i = -2; i <= 3; i++) {
+                const int sy = center + i;
+                if (sy < 0 || sy >= sh)
+                    continue;
+                const float w = bright_lanczos(src_y - static_cast<float>(sy));
+                const float* p = horiz.data() + (static_cast<size_t>(sy) * dw + x) * 3;
+                acc[0] += w * p[0];
+                acc[1] += w * p[1];
+                acc[2] += w * p[2];
+                weight += w;
+            }
+            uint8_t* o = dst->data() + (static_cast<size_t>(y) * dw + x) * 4;
+            const float inv = weight != 0.f ? 1.f / weight : 0.f;
+            for (int c = 0; c < 3; c++)
+                o[c] = static_cast<uint8_t>(std::lround(std::clamp(acc[c] * inv, 0.f, 255.f)));
+            o[3] = 255;
+        }
+    }
+}
+
+// The game's own brightness screen (the stone room, hash 9e51063f6b37567a),
+// cropped so its old stick labels are not a second control. The pack stores
+// it upside down, as the game's textures are.
+struct BrightRoom {
+    std::vector<uint8_t> base;
+    int w = 0;
+    int h = 0;
+    bool tried = false;
+    bool ok = false;
+};
+
+BrightRoom& bright_room() {
+    static BrightRoom room;
+    if (room.tried)
+        return room;
+    room.tried = true;
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    if (!texpack_read_rgba(14, 640, 480, 0x9e51063f6b37567aull, &rgba, &w, &h) || w < 8 || h < 8) {
+        std::fprintf(stderr, "[brightness] the pack has no dark room\n");
+        return room;
+    }
+    const int x0 = std::clamp(static_cast<int>(w * 0.198f), 0, static_cast<int>(w) - 2);
+    const int y0 = std::clamp(static_cast<int>(h * 0.088f), 0, static_cast<int>(h) - 2);
+    const int x1 = std::clamp(static_cast<int>(w * 0.802f), x0 + 2, static_cast<int>(w));
+    const int y1 = std::clamp(static_cast<int>(h * 0.708f), y0 + 2, static_cast<int>(h));
+    const int cw = x1 - x0;
+    const int ch = y1 - y0;
+    std::vector<uint8_t> crop(static_cast<size_t>(cw) * ch * 4);
+    for (int y = 0; y < ch; y++) {
+        const uint32_t src_y = h - 1 - static_cast<uint32_t>(y0 + y);
+        for (int x = 0; x < cw; x++) {
+            const uint8_t* s = rgba.data() + (static_cast<size_t>(src_y) * w + static_cast<uint32_t>(x0 + x)) * 4;
+            uint8_t* d = crop.data() + (static_cast<size_t>(y) * cw + x) * 4;
+            d[0] = s[0];
+            d[1] = s[1];
+            d[2] = s[2];
+            d[3] = 255;
+        }
+    }
+    // Wide enough that this window, and a 4K one, sample the picture down
+    // instead of stretching a small copy across the glass.
+    constexpr int kBrightWidth = 3840;
+    int dw = cw;
+    int dh = ch;
+    if (dw < kBrightWidth && cw > 0) {
+        dh = std::max(1, (ch * kBrightWidth + cw / 2) / cw);
+        dw = kBrightWidth;
+        bright_scale(crop.data(), cw, ch, &room.base, dw, dh);
+    } else {
+        room.base = std::move(crop);
+    }
+    room.w = dw;
+    room.h = dh;
+    room.ok = true;
+    std::fprintf(stderr, "[brightness] room %dx%d from %dx%d\n", dw, dh, cw, ch);
+    return room;
+}
+
+void bright_encode(const std::vector<uint8_t>& src, std::vector<uint8_t>* dst, float gain) {
+    if (std::fabs(gain - 1.f) < 0.001f) {
+        *dst = src;
+        return;
+    }
+    if (!(gain > 0.f)) {
+        dst->assign(src.size(), 0);
+        for (size_t i = 3; i < dst->size(); i += 4)
+            (*dst)[i] = 255;
+        return;
+    }
+    dst->resize(src.size());
+    const float inv = 1.f / 2.2f;
+    for (size_t i = 0; i + 3 < src.size(); i += 4) {
+        for (int c = 0; c < 3; c++) {
+            const float encoded = src[i + c] / 255.f;
+            const float linear = std::pow(encoded, 2.2f) * gain;
+            const float out = std::pow(std::max(0.f, linear), inv);
+            (*dst)[i + c] = static_cast<uint8_t>(std::min(255.f, out * 255.f + 0.5f));
+        }
+        (*dst)[i + 3] = 255;
+    }
+}
+
+struct SliderGeom {
+    float track_l = 0.f;
+    float track_r = 0.f;
+    float track_y = 0.f;
+    float knob_x = 0.f;
+    float knob_r = 0.f;
+};
+
+SliderGeom slider_geom(const ImVec2& screen, float dp, int brightness) {
+    const float margin = 56.f * dp;
+    const float side = 96.f * dp;
+    SliderGeom g;
+    g.track_l = margin + side;
+    g.track_r = std::max(g.track_l + 40.f * dp, screen.x - margin - side);
+    g.track_y = screen.y - 112.f * dp;
+    g.knob_r = 13.f * dp;
+    const float t = std::clamp(brightness, 0, 100) / 100.f;
+    g.knob_x = g.track_l + t * (g.track_r - g.track_l);
+    return g;
+}
+
+void draw_brightness(ImTextureID tex, int image_w, int image_h) {
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    const float dp = overlay_dp();
+    ImFont* font = g_fps_font != nullptr ? g_fps_font : ImGui::GetFont();
+    const ImVec2 screen = ImGui::GetMainViewport()->Size;
+    ImDrawList* draw = ImGui::GetForegroundDrawList(ImGui::GetMainViewport());
+    const ImU32 cream = IM_COL32(0xf3, 0xea, 0xd2, 0xff);
+    const ImU32 ink = IM_COL32(0x7a, 0x1a, 0x16, 0xff);
+    if (tex != 0 && image_w > 0 && image_h > 0) {
+        const float scale = std::max(screen.x / image_w, screen.y / image_h);
+        const float dw = image_w * scale;
+        const float dh = image_h * scale;
+        const float x = (screen.x - dw) / 2.f;
+        const float y = (screen.y - dh) / 2.f;
+        draw->AddImage(tex, ImVec2{x, y}, ImVec2{x + dw, y + dh});
+    } else {
+        draw->AddRectFilled(ImVec2{0.f, 0.f}, screen, IM_COL32(0x10, 0x0a, 0x06, 0xff));
+    }
+    draw->AddRectFilledMultiColor(ImVec2{0.f, screen.y * 0.50f}, screen, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
+                                  IM_COL32(0, 0, 0, 210), IM_COL32(0, 0, 0, 210));
+
+    const float banner_h = 52.f * dp;
+    const float banner_y = 18.f * dp;
+    const float banner_x = screen.x * 0.16f;
+    const float banner_w = screen.x * 0.68f;
+    draw->AddRectFilled(ImVec2{banner_x, banner_y}, ImVec2{banner_x + banner_w, banner_y + banner_h},
+                        IM_COL32(0xe4, 0xd0, 0xa0, 0xf2), 2.f * dp);
+    draw->AddRect(ImVec2{banner_x, banner_y}, ImVec2{banner_x + banner_w, banner_y + banner_h},
+                  IM_COL32(0x8a, 0x64, 0x2c, 0xff), 2.f * dp, 0, 1.5f * dp);
+    const char* title = "Brightness";
+    const float title_size = 30.f * dp;
+    const ImVec2 title_w = font->CalcTextSizeA(title_size, FLT_MAX, 0.f, title);
+    draw->AddText(font, title_size, ImVec2{banner_x + (banner_w - title_w.x) / 2.f, banner_y + (banner_h - title_w.y) / 2.f},
+                  ink, title);
+
+    const char* line1 = "We recommend that you adjust your TV before using these controls.";
+    const char* line2 = "Adjusting the brightness here may result in loss of color definition.";
+    if (tex == 0)
+        line1 = "The dark room is in the texture pack.";
+    float text_size = 17.f * dp;
+    ImVec2 l1 = font->CalcTextSizeA(text_size, FLT_MAX, 0.f, line1);
+    ImVec2 l2 = font->CalcTextSizeA(text_size, FLT_MAX, 0.f, line2);
+    const float limit = screen.x - 64.f * dp;
+    if (std::max(l1.x, l2.x) > limit && limit > 0.f) {
+        text_size *= limit / std::max(l1.x, l2.x);
+        l1 = font->CalcTextSizeA(text_size, FLT_MAX, 0.f, line1);
+        l2 = font->CalcTextSizeA(text_size, FLT_MAX, 0.f, line2);
+    }
+    const SliderGeom slider = slider_geom(screen, dp, g_settings.brightness);
+    float text_y = slider.track_y - 78.f * dp;
+    draw->AddText(font, text_size, ImVec2{(screen.x - l1.x) / 2.f, text_y}, cream, line1);
+    if (tex != 0)
+        draw->AddText(font, text_size, ImVec2{(screen.x - l2.x) / 2.f, text_y + l1.y + 4.f * dp}, cream, line2);
+
+    const float track_h = 4.f * dp;
+    draw->AddRectFilled(ImVec2{slider.track_l, slider.track_y - track_h}, ImVec2{slider.track_r, slider.track_y + track_h},
+                        IM_COL32(0xc8, 0xb8, 0x90, 0x88), track_h);
+    draw->AddRectFilled(ImVec2{slider.track_l, slider.track_y - track_h},
+                        ImVec2{slider.knob_x, slider.track_y + track_h}, IM_COL32(0xf0, 0xe2, 0xc0, 0xff), track_h);
+    draw->AddCircleFilled(ImVec2{slider.knob_x, slider.track_y}, slider.knob_r + 2.f * dp, IM_COL32(0xe8, 0xd4, 0xa4, 0xff),
+                          24);
+    draw->AddCircleFilled(ImVec2{slider.knob_x, slider.track_y}, slider.knob_r, IM_COL32(0xf7, 0xef, 0xd8, 0xff), 24);
+
+    char percent[16];
+    std::snprintf(percent, sizeof percent, "%d%%", std::clamp(g_settings.brightness, 0, 100));
+    const float percent_size = 18.f * dp;
+    const ImVec2 percent_w = font->CalcTextSizeA(percent_size, FLT_MAX, 0.f, percent);
+    draw->AddText(font, percent_size, ImVec2{slider.knob_x - percent_w.x / 2.f, slider.track_y + slider.knob_r + 8.f * dp},
+                  IM_COL32(0xc4, 0x3a, 0x32, 0xff), percent);
+
+    const float label_size = 16.f * dp;
+    const float icon_r = 11.f * dp;
+    auto end_label = [&](const char* text, float cx, bool moon) {
+        const ImVec2 w = font->CalcTextSizeA(label_size, FLT_MAX, 0.f, text);
+        const float icon_y = slider.track_y - 8.f * dp;
+        const float text_x = cx - w.x / 2.f;
+        if (moon) {
+            draw->AddCircleFilled(ImVec2{cx, icon_y - icon_r - 6.f * dp}, icon_r, cream, 24);
+            draw->AddCircleFilled(ImVec2{cx + icon_r * 0.42f, icon_y - icon_r - 7.f * dp}, icon_r * 0.78f,
+                                  IM_COL32(0x12, 0x0c, 0x08, 0xff), 24);
+        } else {
+            const float sy = icon_y - icon_r - 6.f * dp;
+            draw->AddCircleFilled(ImVec2{cx, sy}, icon_r * 0.62f, cream, 24);
+            for (int i = 0; i < 8; i++) {
+                const float a = i * 3.1415926f / 4.f;
+                draw->AddLine(ImVec2{cx + std::cos(a) * icon_r * 0.78f, sy + std::sin(a) * icon_r * 0.78f},
+                              ImVec2{cx + std::cos(a) * icon_r, sy + std::sin(a) * icon_r}, cream, 1.6f * dp);
+            }
+        }
+        draw->AddText(font, label_size, ImVec2{text_x, slider.track_y - w.y / 2.f}, cream, text);
+    };
+    end_label("Dark", slider.track_l - 48.f * dp, true);
+    end_label("Bright", slider.track_r + 48.f * dp, false);
+
+    struct Hint {
+        std::vector<std::string> names;
+        const char* text;
+    };
+    const std::string set = controls::glyph_set();
+    const bool kb = set == "kb";
+    const std::vector<Hint> hints = {
+        {kb ? std::vector<std::string>{"arrow_left", "arrow_right"} : std::vector<std::string>{"dleft", "dright"},
+         "adjust"},
+        {{kb ? "enter" : "south"}, "accept"},
+        {{kb ? "escape" : "east"}, "cancel"},
+    };
+    const float icon = 22.f * dp;
+    const float hint_size = 15.f * dp;
+    const float hint_gap = 28.f * dp;
+    float hints_w = 0.f;
+    for (const Hint& h : hints)
+        hints_w += static_cast<float>(h.names.size()) * (icon + 3.f * dp) + 8.f * dp +
+                   font->CalcTextSizeA(hint_size, FLT_MAX, 0.f, h.text).x;
+    hints_w += hint_gap * static_cast<float>(hints.size() - 1);
+    float hx = (screen.x - hints_w) / 2.f;
+    const float hy = screen.y - icon - 16.f * dp;
+    for (const Hint& h : hints) {
+        for (const std::string& name : h.names) {
+            if (ImTextureID id = glyph(set, name); id != 0)
+                draw->AddImage(id, ImVec2{hx, hy}, ImVec2{hx + icon, hy + icon});
+            hx += icon + 3.f * dp;
+        }
+        const ImVec2 t = font->CalcTextSizeA(hint_size, FLT_MAX, 0.f, h.text);
+        draw->AddText(font, hint_size, ImVec2{hx + 4.f * dp, hy + (icon - t.y) / 2.f}, cream, h.text);
+        hx += 4.f * dp + t.x + hint_gap;
+    }
+}
+
+// The book's Brightness row. Left and right move it, and the picture changes
+// as they do. Accept keeps the value. Cancel puts the old one back. The book
+// saves when it closes, not here.
+void run_brightness() {
+    const int saved = g_settings.brightness;
+    BrightRoom& room = bright_room();
+    std::vector<uint8_t> shown;
+    ImTextureID tex = 0;
+    int shown_at = -1;
+    if (g_doc != nullptr)
+        g_doc->Hide();
+    bool pressed[kButtonCount];
+    g_input.poll(pressed);
+    bool mouse_armed = false;
+    bool open = true;
+    while (open) {
+        g_input.poll(pressed);
+        int next = g_settings.brightness;
+        const int dir = pressed[kLeft] ? -1 : pressed[kRight] ? 1 : 0;
+        if (dir != 0)
+            next = std::clamp(next + dir, 0, 100);
+        if (ImGui::GetCurrentContext() != nullptr) {
+            const ImGuiIO& io = ImGui::GetIO();
+            if (!io.MouseDown[0])
+                mouse_armed = true;
+            else if (mouse_armed) {
+                const float dp = overlay_dp();
+                const SliderGeom slider = slider_geom(ImGui::GetMainViewport()->Size, dp, next);
+                if (io.MousePos.y >= slider.track_y - 36.f * dp && io.MousePos.y <= slider.track_y + 36.f * dp &&
+                    io.MousePos.x >= slider.track_l - slider.knob_r && io.MousePos.x <= slider.track_r + slider.knob_r) {
+                    const float span = std::max(1.f, slider.track_r - slider.track_l);
+                    const float t = std::clamp((io.MousePos.x - slider.track_l) / span, 0.f, 1.f);
+                    next = static_cast<int>(std::lround(t * 100.f));
+                }
+            }
+        }
+        if (next != g_settings.brightness) {
+            g_settings.brightness = next;
+            settings_apply_graphics();
+        }
+        if (pressed[kAccept])
+            break;
+        if (pressed[kBack]) {
+            g_settings.brightness = saved;
+            settings_apply_graphics();
+            break;
+        }
+        if (room.ok && shown_at != g_settings.brightness) {
+            bright_encode(room.base, &shown, settings_picture_gain());
+            if (tex == 0)
+                tex = aurora_imgui_add_texture(static_cast<uint32_t>(room.w), static_cast<uint32_t>(room.h), shown.data());
+            else if (!aurora_imgui_update_texture(tex, shown.data()))
+                tex = aurora_imgui_add_texture(static_cast<uint32_t>(room.w), static_cast<uint32_t>(room.h), shown.data());
+            shown_at = g_settings.brightness;
+        }
+        draw_brightness(tex, room.w, room.h);
+        open = dol_aurora_ui_frame();
+    }
+    std::fprintf(stderr, "[brightness] %d%%\n", std::clamp(g_settings.brightness, 0, 100));
+    if (open && g_doc != nullptr)
         g_doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::Document);
 }
 
@@ -2853,8 +3283,22 @@ extern "C" void frontend_frame(void) {
     read_buttons(held);
     // Back: a tap opens the menu (on its release), held half a second photo
     // mode; Escape opens the menu at once, P photo mode.
+    // A hold that dismissed a fictional failure is not that tap. While Escape
+    // is still down, key repeat must not open the menu either.
+    static bool swallow_menu = false;
+    if (insanity_swallow_menu_keys())
+        swallow_menu = true;
     static Uint64 back_since = 0;
     static bool back_photo = false;
+    if (swallow_menu) {
+        menu_was_held = true;
+        back_photo = true;
+        if (back_since == 0)
+            back_since = SDL_GetTicks();
+        g_key_pressed[kMenu] = false;
+        if (!key(SDL_SCANCODE_ESCAPE))
+            swallow_menu = false;
+    }
     const bool back = held[kMenu];
     bool photo_start = false, back_tap = false;
     if (back && back_since == 0) {

@@ -65,8 +65,28 @@ body.spread #page1 {
 	display: flex;
 }
 
+/* The options book is the wide two-page spread. Pages size to their rows,
+   the same way the single page does. */
+body.spread #book {
+	margin-bottom: 48dp;
+}
+
 body.spread .page {
-	width: 430dp;
+	width: 640dp;
+	padding: 22dp 36dp 14dp 36dp;
+}
+
+body.spread .label,
+body.spread .section {
+	white-space: nowrap;
+}
+
+body.spread .row {
+	padding: 2dp 2dp;
+}
+
+body.spread .section {
+	margin: 10dp 0 2dp 0;
 }
 
 /* Hand-ruled frame inside the page edge. */

@@ -1,8 +1,10 @@
-// The recomp's own insanity effects (insanity.h): fake system screens of the
-// machine the game runs on, drawn through ImGui over the game as the FPS
-// counter is, and our menu's save states wiped. A modal one holds the game
-// while it plays, as our menu does (dol_aurora_ui_frame shows the held
-// picture under it); the game's own "This isn't happening!" follows each.
+// The recomp's own insanity effects (insanity.h): fictional system screens,
+// drawn through ImGui over the game window only. They mix into the game's
+// audio, hide the menu's slot list without deleting a file, and never change
+// the display mode, the system volume, or another monitor. A modal one holds
+// the game while it plays (the game thread waits out the present); the game's
+// own "This isn't happening!" follows each. Hold Escape or Start to dismiss.
+// Losing the window's focus ends one. It is not raised back.
 #include "host/insanity.h"
 
 #include "gxruntime/aurora_backend.h"
@@ -10,6 +12,7 @@
 #include "host/controls.h"
 #include "host/frontend.h"
 #include "host/report.h"
+#include "host/settings.h"
 
 #include <aurora/imgui.h>
 #include <imgui.h>
@@ -40,6 +43,7 @@ extern "C" void hle_insanity_recovered(void);
 extern "C" int hle_game_mode(void);
 // audio.c: a sound of ours mixed into the game's as it goes out.
 extern "C" void audio_play_host_sound(const int16_t* samples, uint32_t count, uint32_t rate, float volume);
+extern "C" void audio_stop_host_sound(void);
 // audio.c: the last of the game's sound, stuck and repeating (a hung machine).
 extern "C" void audio_play_stuck(double loop_seconds, double seconds);
 // audio.c: the rate sound goes out at; stereo frames at it, straight out.
@@ -101,6 +105,23 @@ Platform platform() {
     return p;
 }
 
+// Which authored failure to draw. Auto is this computer. A saved style is
+// used as soon as the next illusion starts; its typefaces were chosen at
+// launch (insanity_imgui_init), so a style picked mid-session falls back
+// until the next launch. ED_INSANITY_PLATFORM still wins, for tests.
+Platform illusion_platform() {
+    if (std::getenv("ED_INSANITY_PLATFORM") != nullptr)
+        return platform();
+    switch (g_settings.illusion_style) {
+    case 1: return kMac;
+    case 2: return kWindows;
+    case 3: return kLinux;
+    case 4: return kDeck;
+    case 5: return kPS5;
+    default: return platform();
+    }
+}
+
 // --- Faces -------------------------------------------------------------------
 
 // The system's own, where it has them (the boxes look like its own), else the
@@ -115,13 +136,20 @@ struct Faces {
     ImFont* menu_title = nullptr;
 } g_faces;
 
-// Our screens are laid out for 1080 lines and drawn at that times the screen's
-// height (2 at 4K), so the faces are rasterized that much finer too, not
-// stretched from 1080p's: the output's height in pixels over 1080, 1 to 4.
+// Faces are rasterized for this game window's pixel height, not the primary
+// display. A 1080-line reference is how these overlays were drawn, not the
+// GameCube picture. 1 to 4 times, so 4K is not a stretched 1080p face.
 float raster_density() {
     float h = 1080.f;
-    if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()); m != nullptr)
-        h = static_cast<float>(m->h) * (m->pixel_density > 0.f ? m->pixel_density : 1.f);
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    if (windows != nullptr && count > 0) {
+        int w = 0, pixels = 0;
+        SDL_GetWindowSizeInPixels(windows[0], &w, &pixels);
+        if (pixels > 0)
+            h = static_cast<float>(pixels);
+    }
+    SDL_free(windows);
     return std::clamp(std::ceil(h / 1080.f), 1.f, 4.f);
 }
 
@@ -793,7 +821,7 @@ bool deck_not_responding(const Step& s) {
 bool linux_kernel_panic(const Step& s) {
     static std::vector<std::string> lines;
     if (s.first) {
-        const bool deck = platform() == kDeck;
+        const bool deck = illusion_platform() == kDeck;
         const char* uname = deck ? "6.5.0-valve22-1-neptune-65" : "6.8.0-45-generic";
         const char* hardware =
             deck ? "Valve Jupiter/Jupiter, BIOS F7A0131 01/30/2024" : "To Be Filled By O.E.M. To Be Filled By O.E.M./B550M, BIOS P2.20 07/27/2021";
@@ -1468,6 +1496,10 @@ bool ps5_update(const Step& s) {
     return false;
 }
 
+// Set while DualSense dread is changing the real pad. Other illusions never
+// touch a controller, so dismissing them must not flash its light.
+bool g_pad_illusion = false;
+
 // --- DualSense -------------------------------------------------------------------
 
 // The DualSense in hand (a PS5's own, or one on a computer): its light bar
@@ -1513,8 +1545,10 @@ bool dualsense_dread(const Step& s) {
         SDL_RumbleGamepad(pad, 0, 0, 0);
         if (stiff)
             dualsense_triggers(pad, false);
+        g_pad_illusion = false;  // this frame already put the pad back
         return false;
     }
+    g_pad_illusion = true;
     // Red creeps in over six seconds, pulsing with the heart.
     const double beat = std::fmod(t * (1.0 + t / kFor), 1.0);  // quickening
     const double lub = beat < 0.12 ? 1.0 : beat > 0.24 && beat < 0.34 ? 0.7 : 0.0;
@@ -1552,7 +1586,8 @@ struct Effect {
 };
 
 const Effect kEffects[] = {
-    {"Save states wiped", "Next time our menu opens, its save slots are deleted one by one. They come back.",
+    {"Save states wiped",
+     "Next time our menu opens, its slot list is hidden one by one, then shown again. No save file is deleted.",
      kEvery, Kind::Menu, nullptr},
     {"Mac: spinning wait cursor",
      "The game stops answering: the picture holds, the beach ball spins, slows, bleeds red, something whispers.", kMac,
@@ -1593,7 +1628,8 @@ const std::vector<int>& mine() {
     static std::vector<int> list;
     list.clear();
     for (int i = 0; i < kEffectCount; i++)
-        if ((kEffects[i].platforms & platform()) && (kEffects[i].available == nullptr || kEffects[i].available()))
+        if ((kEffects[i].platforms & illusion_platform()) &&
+            (kEffects[i].available == nullptr || kEffects[i].available()))
             list.push_back(i);
     return list;
 }
@@ -1605,10 +1641,80 @@ int g_armed = -1;  // the kEffects entry waiting to play
 Uint64 g_wipe_start = 0;
 bool g_wiped = false;
 
-void run_modal(const Effect& e) {
+// The game window only. Another monitor is never one of these windows.
+bool game_window_focused() {
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    bool focused = true;
+    if (windows != nullptr && count > 0)
+        focused = (SDL_GetWindowFlags(windows[0]) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    SDL_free(windows);
+    return focused;
+}
+
+// Hold Escape or Start. A tap still answers the fiction; the hold is read
+// here, not by the picture, so a "not responding" box cannot swallow it.
+enum class Dismiss { None, Escape, Start };
+
+Uint64 g_dismiss_since = 0;
+
+Dismiss dismiss_hold() {
+    const bool escape = dol_aurora_key_down(SDL_SCANCODE_ESCAPE);
+    bool start = false;
+    int count = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&count); ids != nullptr) {
+        for (int i = 0; i < count && !start; i++)
+            if (SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]); pad != nullptr)
+                start = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START);
+        SDL_free(ids);
+    }
+    if (!escape && !start) {
+        g_dismiss_since = 0;
+        return Dismiss::None;
+    }
+    const Uint64 now = SDL_GetTicks();
+    if (g_dismiss_since == 0)
+        g_dismiss_since = now;
+    if (now - g_dismiss_since < 450)
+        return Dismiss::None;
+    return escape ? Dismiss::Escape : Dismiss::Start;
+}
+
+int g_swallow_menu = 0;  // insanity_swallow_menu_keys
+
+void release_pad_illusion() {
+    if (!g_pad_illusion)
+        return;
+    g_pad_illusion = false;
+    controls::set_light(0x00, 0x00, 0x40);
+    if (SDL_Gamepad* pad = dualsense(); pad != nullptr) {
+        SDL_RumbleGamepad(pad, 0, 0, 0);
+        dualsense_triggers(pad, false);
+    }
+}
+
+void end_illusion_early(Dismiss why) {
+    audio_stop_host_sound();
+    release_pad_illusion();
+    if (why == Dismiss::Escape || why == Dismiss::Start)
+        g_swallow_menu = 1;
+    std::fprintf(stderr, "[insanity] ended: %s\n", why == Dismiss::Escape || why == Dismiss::Start
+                                                       ? "held escape or start"
+                                                       : "window not focused");
+}
+
+// True when the effect finished on its own. False when it was dismissed or
+// the window lost focus: the caller must not cover the picture afterwards.
+bool run_modal(const Effect& e) {
     std::fprintf(stderr, "[insanity] %s\n", e.name);
-    // The game held, as our menu holds it: no frames, but no hang either.
+    // The game held, as our menu holds it: the game thread waits on this
+    // present, so nothing moves under the picture.
     report_pause(true);
+    if (!game_window_focused()) {
+        end_illusion_early(Dismiss::None);
+        report_pause(false);
+        return false;
+    }
     // ED_OWN_INSANITY_PRESS=s1,s2,... (testing): a press that many seconds in.
     std::vector<double> presses;
     if (const char* p = std::getenv("ED_OWN_INSANITY_PRESS"); p != nullptr)
@@ -1638,9 +1744,25 @@ void run_modal(const Effect& e) {
         }
     }
     size_t next_press = 0, next_key = 0;
+    g_dismiss_since = 0;
     const Uint64 start = SDL_GetTicksNS();
+    bool finished = false;
     for (bool first = true;; first = false) {
         const double t = static_cast<double>(SDL_GetTicksNS() - start) / 1e9;
+        const Dismiss why = dismiss_hold();
+        if (why != Dismiss::None || !game_window_focused()) {
+            end_illusion_early(why != Dismiss::None ? why : Dismiss::None);
+            break;
+        }
+        // A stuck effect must not hold the game forever. The longest authored
+        // one ends on its own inside twenty seconds.
+        if (t > 25.0) {
+            std::fprintf(stderr, "[insanity] ended: time limit\n");
+            audio_stop_host_sound();
+            release_pad_illusion();
+            finished = true;
+            break;
+        }
         bool press = any_press();
         if (next_press < presses.size() && t >= presses[next_press]) {
             press = true;
@@ -1655,10 +1777,14 @@ void run_modal(const Effect& e) {
         }
         const Step s{t, first, press};
         const bool more = e.step(s);
-        if (!dol_aurora_ui_frame() || !more)
+        const bool presented = dol_aurora_ui_frame();
+        if (!presented || !more) {
+            finished = presented && !more;
             break;
+        }
     }
     report_pause(false);
+    return finished;
 }
 
 }  // namespace
@@ -1736,11 +1862,19 @@ void menu_closed() {
 
 using namespace insanity;
 
+extern "C" bool insanity_swallow_menu_keys(void) {
+    const bool swallow = g_swallow_menu != 0;
+    g_swallow_menu = 0;
+    return swallow;
+}
+
 extern "C" bool insanity_take_roll(int level) {
-    // One roll in three, while none of ours is waiting. Only below half
-    // sanity (level 2 and down): the game says "This isn't happening!" only
-    // there (0x80113E04 drops the request otherwise), and each of ours ends
-    // with it.
+    // Original leaves every roll with the game. Modern may take one in
+    // three, and only below half sanity: the game says "This isn't
+    // happening!" only there (0x80113E04 drops the request otherwise), and
+    // each of ours ends with it. The debug menu still plays one directly.
+    if (g_settings.system_illusions == 0)
+        return false;
     if (level < 2 || g_armed >= 0 || mine().empty() || std::rand() % 3 != 0)
         return false;
     g_armed = mine()[std::rand() % mine().size()];
@@ -1774,6 +1908,9 @@ extern "C" void insanity_frame(void) {
         atlas_logged = true;
         std::fprintf(stderr, "[insanity] faces rasterized at %gx (font atlas %dx%d)\n", raster_density(),
                      ImGui::GetIO().Fonts->TexWidth, ImGui::GetIO().Fonts->TexHeight);
+        std::fprintf(stderr, "[insanity] presentation: %s\n",
+                     g_settings.system_illusions == 0 ? "original, the game's own effects"
+                                                      : "modern, fictional failures inside the window");
     }
     // One drawn over play: a frame of it each game frame.
     static bool (*over)(const Step&) = nullptr;
@@ -1792,17 +1929,20 @@ extern "C" void insanity_frame(void) {
         const Effect& e = kEffects[g_armed];
         g_armed = -1;
         if (e.kind == Kind::Modal) {
-            run_modal(e);
-            if (e.covers_after) {
+            const bool finished = run_modal(e);
+            if (finished && e.covers_after) {
                 // This frame too: it is the game's next, drawn as the effect ends.
+                // A dismissed illusion does not black the picture on the way out.
                 cover_from = SDL_GetTicksNS();
                 canvas()->AddRectFilled(ImVec2{0, 0}, screen(), IM_COL32(0, 0, 0, 0xff));
             }
+            over = finished ? e.after : nullptr;
         } else {
             std::fprintf(stderr, "[insanity] %s\n", e.name);
+            over = e.step;
         }
-        over = e.kind == Kind::Overlay ? e.step : e.after;
         over_start = 0;
+        g_dismiss_since = 0;
         if (over == nullptr) {
             hle_insanity_recovered();
             return;
@@ -1810,6 +1950,15 @@ extern "C" void insanity_frame(void) {
     }
     if (over == nullptr)
         return;
+    {
+        const Dismiss why = dismiss_hold();
+        if (why != Dismiss::None || !game_window_focused()) {
+            end_illusion_early(why != Dismiss::None ? why : Dismiss::None);
+            over = nullptr;
+            hle_insanity_recovered();
+            return;
+        }
+    }
     const bool first = over_start == 0;
     if (first)
         over_start = SDL_GetTicksNS();
@@ -1833,7 +1982,9 @@ extern "C" const char* insanity_platform_name(void) {
 extern "C" void insanity_imgui_init(void) {
     const std::string res = frontend_res_dir() + "/fonts/";
     std::vector<std::pair<std::string, int>> ui, bold, mono;
-    switch (platform()) {
+    // Type for the style saved now. A change in the menu waits for the next
+    // launch; until then a new style uses whatever face was loaded here.
+    switch (illusion_platform()) {
     case kMac:
         ui = {{"/System/Library/Fonts/SFNS.ttf", 0}};
         bold = {{"/Library/Fonts/SF-Pro-Text-Bold.otf", 0}, {"/System/Library/Fonts/HelveticaNeue.ttc", 1}};

@@ -186,6 +186,8 @@ void audio_play_host_sound(const s16* samples, u32 count, u32 rate, float volume
     g_host_sound_count = count;
 }
 
+void audio_stop_host_sound(void) { g_host_sound_count = 0u; }
+
 static void mix_host_sound(s16* output, u32 frames, u32 aid_rate) {
     if (g_host_sound_count == 0u || aid_rate == 0u)
         return;
