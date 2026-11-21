@@ -131,6 +131,13 @@ std::atomic<bool> g_game_menu{false};
 // fast-forwards it; pressed in play, they do not count until let go (held on
 // from one scene, they go on into the next).
 std::atomic<bool> g_cutscene{false};
+// Still in the boot intro (the logo cards' movie has not ended yet): there is
+// nothing else R1 can be doing, so a button held there is taken as "skip",
+// not as one held on from play.
+std::atomic<bool> g_intro{true};
+// A movie is playing (hle.c, /fmv/*.avi): its own skip (A) ends it, so R1 is
+// passed on as A there rather than only speeding it up.
+std::atomic<bool> g_movie{false};
 std::atomic<bool> g_fast_forward{false};
 // When a button or key last went down (SDL ticks, ms), for the fast-forward
 // prompt: it shows only after a press.
@@ -907,18 +914,25 @@ bool read_pad(DolPadState* state) {
     // Fast-forward (not in the pause menu). The game does not see RB or Tab
     // while it runs: held over, RB reads as let go until it is.
     const bool cutscene = g_cutscene.load(std::memory_order_relaxed);
+    const bool intro = g_intro.load(std::memory_order_relaxed);
+    const bool movie = g_movie.load(std::memory_order_relaxed);
     // Tab on its own: with Alt, Cmd or Ctrl it is switching windows.
     const bool tab = key_down(SDL_SCANCODE_TAB) &&
                      (SDL_GetModState() & (SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_CTRL)) == 0;
     const bool held = native_value(pad, kRB) >= 128 || tab;
-    if (held && !g_ff_was && !cutscene)
+    if (held && !g_ff_was && !cutscene && !intro)
         g_ff_from_play = true;
     if (!held)
         g_ff_from_play = false;
     g_ff_was = held;
-    const bool fast = cutscene && held && !g_ff_from_play &&
-                      !g_game_menu.load(std::memory_order_relaxed);
-    if (fast)
+    // A movie (a cutscene /fmv) ends at once on A, so R1 skips it rather than
+    // speeding it up: the game's own skip, pulsed as the intro skip is (six
+    // frames in sixteen). A scene in the bars has no such skip; that one is
+    // fast-forwarded.
+    const bool menu = g_game_menu.load(std::memory_order_relaxed);
+    const bool skip = cutscene && held && movie && !g_ff_from_play && !menu;
+    const bool fast = cutscene && held && !movie && !g_ff_from_play && !menu;
+    if (fast || skip)
         g_held_over[kRB] = true;
     if (fast != g_fast_forward.exchange(fast, std::memory_order_relaxed))
         std::fprintf(stderr, "[controls] fast-forward %s at frame %llu\n",
@@ -982,6 +996,9 @@ bool read_pad(DolPadState* state) {
         }
     }
     mouse_to_pad(s);
+    // R1 on a movie: the game's own skip, A pulsed as ED_SKIP_INTRO pulses it.
+    if (skip && (g_frame.load(std::memory_order_relaxed) % 16u) < 6u)
+        s.button |= 0x0100u;
     s.analog_a = (s.button & 0x0100) ? 255 : 0;
     s.analog_b = (s.button & 0x0200) ? 255 : 0;
     // C-stick: right stick or TFGH.
@@ -1213,6 +1230,8 @@ std::string fast_forward_glyph() {
 bool fast_forwarding() {
     return g_fast_forward.load(std::memory_order_relaxed);
 }
+
+bool movie_playing() { return g_movie.load(std::memory_order_relaxed); }
 
 uint64_t last_press_ms() {
     return g_last_press.load(std::memory_order_relaxed);
@@ -1711,14 +1730,22 @@ extern "C" void controls_record_stop(void) {
 extern "C" bool controls_recording(void) { return controls::g_record != nullptr; }
 
 extern "C" void controls_set_cutscene(bool playing) {
-    if (controls::g_cutscene.exchange(playing, std::memory_order_relaxed) != playing)
+    if (controls::g_cutscene.exchange(playing, std::memory_order_relaxed) != playing) {
         std::fprintf(stderr, "[controls] cutscene %s at frame %llu\n",
                      playing ? "started" : "over", controls::g_frame.load());
+        // The first cutscene to end is the boot intro's (the logo cards' movie):
+        // past it, a button held from play no longer counts as a skip.
+        if (!playing)
+            controls::g_intro.store(false, std::memory_order_relaxed);
+    }
 }
 
 extern "C" bool controls_fast_forward(void) {
     return controls::g_fast_forward.load(std::memory_order_relaxed);
 }
+
+// hle.c, at each pad read: a movie (/fmv) is open.
+extern "C" void controls_set_movie(bool movie) { controls::g_movie.store(movie, std::memory_order_relaxed); }
 
 extern "C" bool controls_take_debug_request(void) {
     return controls::g_debug_request.exchange(false, std::memory_order_relaxed);

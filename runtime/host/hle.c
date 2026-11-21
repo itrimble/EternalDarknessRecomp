@@ -3628,6 +3628,7 @@ static void hle_PADRead(CPUState* cpu) {
     controls_set_game_menu(game_menu_open(cpu));
     g_cutscene_now = cutscene_playing(cpu);
     controls_set_cutscene(g_cutscene_now);
+    controls_set_movie(g_movie_file != 0u);
     controls_note_frame(cpu->timebase / 675000ull);
     hold_stats(cpu);
     apply_debug_views(cpu);

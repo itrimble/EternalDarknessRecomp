@@ -80,6 +80,9 @@ uint64_t glyph_signature();
 // cutscene plays; and whether RB or Tab is fast-forwarding now.
 std::string fast_forward_glyph();
 bool fast_forwarding();
+// A movie is playing, so the prompt's RB skips it rather than fast-forwarding
+// (frontend.cpp draws a skip sign for it).
+bool movie_playing();
 // When a button or key last went down (SDL ticks, ms; 0 never).
 uint64_t last_press_ms();
 // Once a frame (frontend.cpp): the light bar's colour for a spell being cast.
@@ -122,6 +125,8 @@ bool controls_take_debug_request(void);
 // four times speed.
 void controls_set_cutscene(bool playing);
 bool controls_fast_forward(void);
+// Whether a movie (/fmv) is playing: R1 is passed on as the game's own skip.
+void controls_set_movie(bool movie);
 // The alignment of the spell the player is casting (hle.c): 1 Chattur'gha,
 // 2 Ulyaoth, 3 Xel'lotath, 4 Mantorok; 0 when none is being cast.
 void controls_set_cast_alignment(int alignment);

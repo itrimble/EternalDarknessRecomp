@@ -2168,7 +2168,11 @@ void update_fast_forward_prompt() {
     const float gap = 8.f * dp;
     const float right = screen.x - 24.f * dp;
     const float top = screen.y - 18.f * dp - icon;
-    const float sign_left = right - 2.f * arrow;
+    // A movie is skipped (a bar after the triangles: the skip sign); a scene in
+    // the bars is fast-forwarded (the triangles alone).
+    const bool skip = controls::movie_playing();
+    const float bar = skip ? 3.f * dp : 0.f;
+    const float sign_left = right - 2.f * arrow - bar;
     const float icon_left = sign_left - gap - icon;
     ImDrawList* draw = ImGui::GetForegroundDrawList(ImGui::GetMainViewport());
     const ImU32 alpha = static_cast<ImU32>(std::lround(level * 255.f));
@@ -2181,6 +2185,9 @@ void update_fast_forward_prompt() {
         draw->AddTriangleFilled(ImVec2{x, mid - icon / 4.f}, ImVec2{x + arrow, mid},
                                 ImVec2{x, mid + icon / 4.f}, cream);
     }
+    if (skip)
+        draw->AddRectFilled(ImVec2{right - bar, mid - icon / 4.f},
+                            ImVec2{right, mid + icon / 4.f}, cream);
 }
 
 namespace {
