@@ -39,6 +39,8 @@ body.peek #hint {
 #book {
 	display: flex;
 	padding: 6dp;
+	/* Clear of the hint along the bottom of the window. */
+	margin-bottom: 64dp;
 	background-color: #5e3f1c;
 	border: 1dp #2a1a0c;
 	border-radius: 3dp;
@@ -187,10 +189,11 @@ body.branded #heading {
 
 .note {
 	/* Always two lines tall, so a longer help text never resizes (and so
-	   re-centres) the page as the selection moves. */
-	height: 48dp;
+	   re-centres) the page as the selection moves. Tall enough for a line of
+	   button icons. */
+	height: 52dp;
 	overflow: hidden;
-	margin-top: 14dp;
+	margin-top: 6dp;
 	font-style: italic;
 	font-size: 18dp;
 	color: #6a4a2a;
@@ -230,6 +233,16 @@ img.glyph {
 	height: 32dp;
 	margin-left: 4dp;
 	vertical-align: middle;
+}
+
+/* The layout note and the footer hint are short lines. The mapping page
+   keeps the larger icons above. */
+.note img.glyph,
+#hint img.glyph {
+	width: 20dp;
+	height: 20dp;
+	margin-left: 1dp;
+	margin-right: 1dp;
 }
 
 /* Button mapping's columns (controller, key, mouse): fixed widths, centred. */

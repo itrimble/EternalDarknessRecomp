@@ -1,0 +1,14 @@
+# Eternal Darkness: let the active seat set a PlayStation controller's light bar.
+# DualShock 4 and DualSense (USB id 054c). The kernel playstation driver owns
+# the device. SDL sets the colour through hidraw, and the driver itself keeps
+# the colour in these LED brightness files. Both are root-only until this rule.
+
+# hidraw has a device node, so the seat tag is enough for SDL and for a
+# DualShock output report.
+ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", TAG+="uaccess"
+
+# LED brightness files are sysfs, not device nodes, so the seat tag does not
+# apply. The kernel sends this colour again whenever the motors run.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="input*:red", ATTRS{idVendor}=="054c", RUN+="/usr/bin/chmod 0666 /sys%p/brightness"
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="input*:green", ATTRS{idVendor}=="054c", RUN+="/usr/bin/chmod 0666 /sys%p/brightness"
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="input*:blue", ATTRS{idVendor}=="054c", RUN+="/usr/bin/chmod 0666 /sys%p/brightness"

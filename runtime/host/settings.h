@@ -11,8 +11,12 @@ typedef struct {
     int aspect;           // 1 4:3, 2 16:9 (the game's own widescreen view), 4 21:9 and 5 32:9
                           // (that view widened); settings.ini's 0 (follow the game) and 3 (the old
                           // stretch) read as 16:9
-    int render_scale;     // 0 window pixels, 1-4 = 720p, 1080p, 1440p, 4K
-    int frame_rate;       // 60 the game's own; above it, frames in between at the screen's rate
+    int render_height;   // 0 the window's own pixels; otherwise lines to draw
+                          // (720, 1080, 1440, 2160 for 4K). Taller than the window is fine:
+                          // the present pass scales the picture to fit.
+    int frame_rate;       // 0 follow a display that can vary its rate; 60 the game's own;
+                          // above it, frames in between at that rate. The game still steps at 60.
+    int variable_refresh; // -1 unset (on, when the display can vary), 0 off, 1 on
     int game_font;        // the game's text: 0 sharp, 1 tome (default), 2 as on the disc
     bool hd_textures;     // use the texture pack in textures/ when there is one
     bool sharp_shadows;   // upscale the rooms' light maps as they load (lightmaps.cpp)
@@ -26,7 +30,9 @@ typedef struct {
     int hdr_peak;
     int hdr_paper;
     int hdr_black;
-    bool fullscreen;
+    int window_mode;      // 0 windowed, 1 borderless, 2 fullscreen
+    int window_w;         // remembered windowed size, in logical points
+    int window_h;
     bool fps_counter;     // frames per second in the window title
     int music_volume;     // disc-streamed music, 0-100
     int effects_volume;   // the game's own mix (effects, voices), 0-100

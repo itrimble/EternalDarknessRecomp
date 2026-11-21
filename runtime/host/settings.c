@@ -13,8 +13,9 @@
 
 Settings g_settings = {
     .aspect = 2,  // 16:9
-    .render_scale = 0,
+    .render_height = 0,
     .frame_rate = 60,
+    .variable_refresh = -1,
     .game_font = 1,  // Tome
     .hd_textures = true,
     .sharp_shadows = true,
@@ -29,7 +30,9 @@ Settings g_settings = {
     .hdr_paper = 140,  // the PS5's own SDR picture
 #endif
     .hdr_black = 0,
-    .fullscreen = true,
+    .window_mode = 2,  // fullscreen, as before the window-mode setting
+    .window_w = 960,
+    .window_h = 600,
     .fps_counter = false,
     .music_volume = 100,
     .effects_volume = 100,
@@ -83,6 +86,8 @@ static bool parse_toggle(const char* key, const char* prefix, bool values[3], in
 }
 
 void settings_load(void) {
+    int saw_render_height = 0;
+    int saw_window_mode = 0;
     FILE* f = fopen(settings_path(), "r");
     if (f == NULL)
         return;
@@ -97,10 +102,18 @@ void settings_load(void) {
         const int n = atoi(value);
         if (strcmp(key, "aspect") == 0)
             g_settings.aspect = n == 1 || n == 4 || n == 5 ? n : 2;
-        else if (strcmp(key, "render_scale") == 0)
-            g_settings.render_scale = clamp_int(n, 0, 4);
+        else if (strcmp(key, "render_height") == 0) {
+            g_settings.render_height = clamp_int(n, 0, 8192);
+            saw_render_height = 1;
+        } else if (strcmp(key, "render_scale") == 0 && !saw_render_height) {
+            // Older settings: 0 native, then 720, 1080, 1440, 4K.
+            static const int kLegacy[] = {0, 720, 1080, 1440, 2160};
+            g_settings.render_height = kLegacy[clamp_int(n, 0, 4)];
+        }
         else if (strcmp(key, "frame_rate") == 0)
-            g_settings.frame_rate = clamp_int(n, 60, 360);
+            g_settings.frame_rate = n == 0 ? 0 : clamp_int(n, 60, 360);
+        else if (strcmp(key, "variable_refresh") == 0)
+            g_settings.variable_refresh = n != 0 ? 1 : 0;
         else if (strcmp(key, "game_font") == 0)
             g_settings.game_font = clamp_int(n, 0, 2);
         else if (strcmp(key, "hd_textures") == 0)
@@ -121,8 +134,15 @@ void settings_load(void) {
             g_settings.hdr_paper = clamp_int(n, 60, 400);
         else if (strcmp(key, "hdr_black") == 0)
             g_settings.hdr_black = clamp_int(n, -10, 10);
-        else if (strcmp(key, "fullscreen") == 0)
-            g_settings.fullscreen = n != 0;
+        else if (strcmp(key, "window_mode") == 0) {
+            g_settings.window_mode = clamp_int(n, 0, 2);
+            saw_window_mode = 1;
+        } else if (strcmp(key, "window_w") == 0)
+            g_settings.window_w = clamp_int(n, 320, 8192);
+        else if (strcmp(key, "window_h") == 0)
+            g_settings.window_h = clamp_int(n, 240, 8192);
+        else if (strcmp(key, "fullscreen") == 0 && !saw_window_mode)
+            g_settings.window_mode = n != 0 ? 2 : 0;
         else if (strcmp(key, "fps_counter") == 0)
             g_settings.fps_counter = n != 0;
         else if (strcmp(key, "music_volume") == 0)
@@ -156,7 +176,19 @@ void settings_load(void) {
     fclose(f);
 }
 
+static void capture_window_size(void) {
+#ifdef ED_AURORA
+    int w = 0, h = 0;
+    dol_aurora_get_windowed_size(&w, &h);
+    if (w >= 320 && h >= 240) {
+        g_settings.window_w = w;
+        g_settings.window_h = h;
+    }
+#endif
+}
+
 void settings_save(void) {
+    capture_window_size();
     FILE* f = fopen(settings_path(), "w");
     if (f == NULL) {
         fprintf(stderr, "[settings] cannot write %s\n", settings_path());
@@ -164,8 +196,10 @@ void settings_save(void) {
     }
     fprintf(f, "# Eternal Darkness settings (written by the launcher)\n");
     fprintf(f, "aspect = %d\n", g_settings.aspect);
-    fprintf(f, "render_scale = %d\n", g_settings.render_scale);
+    fprintf(f, "render_height = %d\n", g_settings.render_height);
     fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
+    if (g_settings.variable_refresh >= 0)
+        fprintf(f, "variable_refresh = %d\n", g_settings.variable_refresh);
     fprintf(f, "game_font = %d\n", g_settings.game_font);
     fprintf(f, "hd_textures = %d\n", g_settings.hd_textures ? 1 : 0);
     fprintf(f, "sharp_shadows = %d\n", g_settings.sharp_shadows ? 1 : 0);
@@ -176,7 +210,11 @@ void settings_save(void) {
     fprintf(f, "hdr_peak = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper = %d\n", g_settings.hdr_paper);
     fprintf(f, "hdr_black = %d\n", g_settings.hdr_black);
-    fprintf(f, "fullscreen = %d\n", g_settings.fullscreen ? 1 : 0);
+    fprintf(f, "window_mode = %d\n", g_settings.window_mode);
+    fprintf(f, "window_w = %d\n", g_settings.window_w);
+    fprintf(f, "window_h = %d\n", g_settings.window_h);
+    // Older builds read this. Fullscreen is mode 2; windowed and borderless are off.
+    fprintf(f, "fullscreen = %d\n", g_settings.window_mode == 2 ? 1 : 0);
     fprintf(f, "fps_counter = %d\n", g_settings.fps_counter ? 1 : 0);
     fprintf(f, "music_volume = %d\n", g_settings.music_volume);
     fprintf(f, "effects_volume = %d\n", g_settings.effects_volume);
@@ -201,10 +239,56 @@ void settings_apply(void) {
 #ifdef ED_AURORA
     dol_aurora_set_aspect_mode(g_settings.aspect);
     dol_aurora_set_widescreen_hud(true);  // the HUD's side prompts at the screen's edges
-    static const int kRenderLines[] = {0, 720, 1080, 1440, 2160};
-    dol_aurora_set_render_height(kRenderLines[g_settings.render_scale]);
-    dol_aurora_set_fullscreen(g_settings.fullscreen);
-    dol_aurora_set_frame_rate(g_settings.frame_rate);
+    dol_aurora_set_window_mode(g_settings.window_mode, g_settings.window_w, g_settings.window_h);
+    uint32_t window_w = 0, window_h = 0;
+    float aspect = 16.f / 9.f;
+    dol_aurora_get_display_info(&aspect, &window_w, &window_h);
+    if (aspect < 0.5f)
+        aspect = 16.f / 9.f;
+    // 4K (and the other internal heights) may be taller than the window. The
+    // present pass scales them to fit: MetalFX when enlarging, the blit when
+    // shrinking. Only a picture wider than the GPU's 2D textures is refused.
+    if (g_settings.render_height > 0) {
+        const int picture_w = (int)(g_settings.render_height * (double)aspect + 0.5);
+        if (picture_w > 16384 || g_settings.render_height > 16384) {
+            fprintf(stderr,
+                    "[display] render height %d is wider than the GPU allows at this aspect; using the window\n",
+                    g_settings.render_height);
+            g_settings.render_height = 0;
+        }
+    }
+    dol_aurora_set_render_height(g_settings.render_height);
+    static const char* const kModes[] = {"windowed", "borderless", "fullscreen"};
+    const int mode = g_settings.window_mode >= 0 && g_settings.window_mode <= 2 ? g_settings.window_mode : 0;
+    const bool screen_varies = dol_aurora_variable_refresh();
+    if (g_settings.variable_refresh < 0 && screen_varies)
+        g_settings.variable_refresh = 1;
+    int presented = g_settings.frame_rate;
+    if (g_settings.variable_refresh == 1 && screen_varies)
+        presented = 0;
+    else if (presented == 0)
+        presented = 60;
+    fprintf(stderr, "[display] window %ux%u pixels, render %s, %s, %s\n", window_w, window_h,
+            g_settings.render_height == 0 ? "native" : "scaled",
+            presented == 0 ? "variable refresh" : "fixed rate", kModes[mode]);
+    if (presented != 0)
+        fprintf(stderr, "[display] frame rate %d Hz\n", presented);
+    if (presented == 0)
+        g_settings.frame_rate = 0;
+    if (g_settings.render_height != 0) {
+        const int picture_w = (int)(g_settings.render_height * (double)aspect + 0.5);
+        fprintf(stderr, "[display] render height %d lines (%d x %d)\n", g_settings.render_height,
+                picture_w, g_settings.render_height);
+    }
+    {
+        int rates[8];
+        const int rate_count = dol_aurora_frame_rate_choices(rates, 8);
+        fprintf(stderr, "[display] frame rates:");
+        for (int i = 0; i < rate_count; i++)
+            fprintf(stderr, rates[i] == 0 ? " variable" : " %d", rates[i]);
+        fprintf(stderr, " (game runs at 60)\n");
+    }
+    dol_aurora_set_frame_rate(presented);
     dol_aurora_set_audio_buffer_ms(g_settings.audio_buffer_ms);
     dol_aurora_set_vibration(g_settings.vibration);
 #endif

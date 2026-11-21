@@ -608,17 +608,20 @@ int main(int argc, char** argv) {
 #endif
 
 #ifdef ED_AURORA
+    settings_load();
     const AuroraBackendConfig backend_config = {
         .app_name = "Eternal Darkness",
-        .window_width = 1280,
-        .window_height = 960,
+        .window_width = g_settings.window_w > 0 ? (unsigned)g_settings.window_w : 960,
+        .window_height = g_settings.window_h > 0 ? (unsigned)g_settings.window_h : 600,
         .vsync = getenv("ED_NO_VSYNC") == NULL,
         .allow_texture_dumps = getenv("ED_TEXTURE_DUMP") != NULL,
         .info_logging = getenv("ED_AURORA_LOG") != NULL,
         .graphics_logging = getenv("ED_GFX_LOG") != NULL,
         .force_untextured =
             getenv("ED_GFX_FORCE_UNTEXTURED") != NULL,
+        .start_fullscreen = g_settings.window_mode == 2,
         .imgui_init = frontend_imgui_init,
+        .start_window_mode = g_settings.window_mode,
     };
     // --call mode runs one pure-compute function with no rendering: skip Aurora
     // init so it runs headless (no window), agent-drivable and side-effect-free.
@@ -629,7 +632,6 @@ int main(int argc, char** argv) {
     // a boot quick load or ED_NO_LAUNCHER) go straight in.
     static char launcher_iso[1024];
     if (aurora_enabled) {
-        settings_load();
         settings_apply();
         controls_init();
         buttons_init();
@@ -641,6 +643,7 @@ int main(int argc, char** argv) {
             if (default_iso == NULL || default_iso[0] == '\0')
                 default_iso = "dump/" ED_GAME_ID ".iso";
             if (!frontend_run_launcher(default_iso, launcher_iso, sizeof launcher_iso)) {
+                settings_save();
                 dol_aurora_shutdown();
                 return 0;
             }
@@ -935,6 +938,7 @@ int main(int argc, char** argv) {
     audio_shutdown();
     mmio_shutdown();
 #ifdef ED_AURORA
+    settings_save();
     dol_aurora_shutdown();
 #endif
     cpu_free(&dolrecomp_cpu);

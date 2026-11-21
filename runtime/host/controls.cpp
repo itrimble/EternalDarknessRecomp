@@ -28,6 +28,12 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#if defined(__linux__)
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <unistd.h>
+#endif
 
 extern "C" int hle_game_mode(void);  // hle.c: 2 while in play
 
@@ -214,9 +220,13 @@ SDL_Joystick* g_virtual = nullptr;
 std::atomic<unsigned long long> g_frame{0};
 
 void attach_virtual_pad() {
+    static bool once = false;
+    if (once)
+        return;
     const char* text = std::getenv("ED_PAD_SCRIPT");
     if (text == nullptr || text[0] == '\0')
         return;
+    once = true;
     const std::string all = text;
     for (size_t pos = 0; pos <= all.size();) {
         size_t end = all.find(';', pos);
@@ -231,7 +241,10 @@ void attach_virtual_pad() {
             g_script.push_back({start, stop, script_input(id)});
     }
     const char* brand = std::getenv("ED_PAD_BRAND");
-    const bool ps = brand != nullptr && std::strcmp(brand, "ps") == 0;
+    const bool ps4 = brand != nullptr && std::strcmp(brand, "ps4") == 0;
+    const bool ps4_name = brand != nullptr && std::strcmp(brand, "ps4name") == 0;
+    const bool ps = ps4 || ps4_name ||
+                    (brand != nullptr && (std::strcmp(brand, "ps") == 0 || std::strcmp(brand, "ps5") == 0));
     // Presses count while the window is in the background (a test run).
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_VirtualJoystickDesc desc;
@@ -239,9 +252,12 @@ void attach_virtual_pad() {
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    desc.vendor_id = ps ? 0x054c : 0x045e;
-    desc.product_id = ps ? 0x0ce6 : 0x0b12;
-    desc.name = ps ? "Scripted DualSense" : "Scripted Xbox controller";
+    // ps4 is a DualShock 4 (0x054C/0x09CC). ps4name drops the vendor so the
+    // name "Wireless Controller" has to carry it, which is what SDL reports
+    // when the type comes back unknown.
+    desc.vendor_id = ps4_name ? 0 : ps ? 0x054c : 0x045e;
+    desc.product_id = ps4_name ? 0 : ps4 ? 0x09cc : ps ? 0x0ce6 : 0x0b12;
+    desc.name = ps4 || ps4_name ? "Wireless Controller" : ps ? "Scripted DualSense" : "Scripted Xbox controller";
     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     g_virtual = id != 0 ? SDL_OpenJoystick(id) : nullptr;
     // The game reads the scripted pad, even with a real one connected.
@@ -423,11 +439,52 @@ void note_press(SDL_Gamepad* pad) {
         g_last_press.store(SDL_GetTicks(), std::memory_order_relaxed);
 }
 
+// A stick that rests off centre (this DualShock 4's right stick sits at about
+// -2700, past the 5% deadzone) turns the first-person view on its own. While
+// all four axes stay inside 20% and barely move, that rest position becomes
+// the centre, and the deadzone applies around it. A push past 20%, or a
+// scripted pad, leaves the centre at zero.
+int recenter_stick(SDL_Gamepad* pad, SDL_GamepadAxis axis, int raw) {
+    if (axis > SDL_GAMEPAD_AXIS_RIGHTY)
+        return raw;
+    struct Cal {
+        SDL_Gamepad* pad = nullptr;
+        int center[4]{};
+        int sample[4]{};
+        int mask = 0;
+        int still = 0;
+        bool ready = false;
+        bool skip = false;
+    };
+    static Cal c;
+    if (c.pad != pad) {
+        c = {};
+        c.pad = pad;
+        c.skip = std::getenv("ED_PAD_SCRIPT") != nullptr;
+    }
+    if (c.skip || c.ready)
+        return raw - c.center[axis];
+    const int i = static_cast<int>(axis);
+    const bool jumped = (c.mask & (1 << i)) != 0 && std::abs(raw - c.sample[i]) > 800;
+    c.sample[i] = raw;
+    c.mask |= 1 << i;
+    if (jumped || std::abs(raw) > 32767 / 5)
+        c.still = 0;
+    else if (c.mask == 0xF && axis == SDL_GAMEPAD_AXIS_RIGHTY && ++c.still >= 8) {
+        for (int k = 0; k < 4; k++)
+            c.center[k] = c.sample[k];
+        c.ready = true;
+        std::fprintf(stderr, "[pad] stick centre LX %d LY %d RX %d RY %d\n", c.center[0], c.center[1],
+                     c.center[2], c.center[3]);
+    }
+    return raw - c.center[axis];
+}
+
 // SDL stick axis (-32768..32767) to the GameCube's -127..127, with a deadzone.
 int stick(SDL_Gamepad* pad, SDL_GamepadAxis axis, bool invert) {
     if (pad == nullptr)
         return 0;
-    int v = SDL_GetGamepadAxis(pad, axis);
+    int v = recenter_stick(pad, axis, SDL_GetGamepadAxis(pad, axis));
     if (invert)
         v = -v - 1;
     if (std::abs(v) < g_settings.stick_deadzone[g_layout] * 32767 / 100)
@@ -437,11 +494,28 @@ int stick(SDL_Gamepad* pad, SDL_GamepadAxis axis, bool invert) {
 
 enum Brand { kXbox, kPlayStation, kNintendo };
 
-Brand brand() {
-    SDL_Gamepad* pad = gamepad();
-    if (pad == nullptr)
-        return kXbox;
-    switch (SDL_GetGamepadType(pad)) {
+bool name_has(const char* name, const char* needle) {
+    if (name == nullptr || needle == nullptr || needle[0] == '\0')
+        return false;
+    const size_t nlen = std::strlen(needle);
+    for (const char* p = name; *p != '\0'; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] != '\0' &&
+               std::tolower(static_cast<unsigned char>(p[i])) ==
+                   std::tolower(static_cast<unsigned char>(needle[i])))
+            ++i;
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+// SDL's type first, then the USB ids Dante uses, then the name. A DualShock 4
+// that SDL types as unknown (vendor 0x054C, or the name "Wireless Controller")
+// still takes the PlayStation set. This game has one "ps" sheet for PS3/4/5.
+Brand brand_of(SDL_GamepadType type, Uint16 vendor, Uint16 product, const char* name) {
+    (void)product;
+    switch (type) {
     case SDL_GAMEPAD_TYPE_PS3:
     case SDL_GAMEPAD_TYPE_PS4:
     case SDL_GAMEPAD_TYPE_PS5:
@@ -451,9 +525,39 @@ Brand brand() {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
         return kNintendo;
-    default:
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE:
         return kXbox;
+    default:
+        break;
     }
+    if (vendor == 0x054C)
+        return kPlayStation;
+    if (vendor == 0x057E)
+        return kNintendo;
+    if (vendor == 0x045E || vendor == 0x28DE)
+        return kXbox;
+    if (name_has(name, "dualsense") || name_has(name, "dualshock") || name_has(name, "playstation") ||
+        name_has(name, "ps5") || name_has(name, "ps4") || name_has(name, "ps3") || name_has(name, "sixaxis"))
+        return kPlayStation;
+    if (name_has(name, "nintendo") || name_has(name, "switch") || name_has(name, "joy-con") ||
+        name_has(name, "pro controller"))
+        return kNintendo;
+    if (name_has(name, "xbox") || name_has(name, "xinput") || name_has(name, "steam deck"))
+        return kXbox;
+    // Sony's DualShock 4 reports this exact name. Checked after "xbox" so an
+    // "Xbox Wireless Controller" is not taken for a PlayStation pad.
+    if (name_has(name, "wireless controller"))
+        return kPlayStation;
+    return kXbox;
+}
+
+Brand brand() {
+    SDL_Gamepad* pad = gamepad();
+    if (pad == nullptr)
+        return kXbox;
+    return brand_of(SDL_GetGamepadType(pad), SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad),
+                    SDL_GetGamepadName(pad));
 }
 
 const char* native_name(int n) {
@@ -962,8 +1066,32 @@ std::string glyph_img(const std::string& file, const std::string& alt) {
 }
 }  // namespace
 
+const char* pad_family() {
+    if (gamepad() == nullptr)
+        return nullptr;
+    switch (brand()) {
+    case kPlayStation: return "ps";
+    case kNintendo: return "switch";
+    default: return "xbox";
+    }
+}
+
+bool pad_connected() { return gamepad() != nullptr; }
+
+std::string pad_icon(const char* id) {
+    const char* set = pad_family();
+    if (set == nullptr || id == nullptr)
+        return "";
+    for (int n = 0; n < kNativeCount; n++)
+        if (std::strcmp(id, kNativeIds[n]) == 0)
+            return glyph_img(std::string(set) + "/" + id, native_name(n));
+    return "";
+}
+
 std::string pad_glyphs(int action) {
-    const char* set = brand() == kPlayStation ? "ps" : brand() == kNintendo ? "switch" : "xbox";
+    const char* set = pad_family();
+    if (set == nullptr)
+        set = "xbox";  // the layout's buttons, before a controller is plugged in
     std::string out;
     for (int n : g_bindings[action].pad)
         if (n != kNone)
@@ -1034,12 +1162,27 @@ std::string mouse_glyph(int action) {
     return glyph_img("kb/mouse", mouse_label(action)) + "<span class=\"keycap\">" + name + "</span>";
 }
 
+std::string normalize_glyph_set(const char* forced) {
+    std::string s = forced;
+    for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (s == "ps4" || s == "ps5" || s == "ps3" || s == "playstation" || s == "dualshock" || s == "dualsense" ||
+        s == "sony")
+        return "ps";
+    if (s == "keyboard" || s == "kbm" || s == "mouse")
+        return "kb";
+    if (s == "nintendo")
+        return "switch";
+    return s;
+}
+
 std::string glyph_set() {
-    // ED_GLYPHS=xbox, ps, switch or kb: that set whatever is connected (to see
-    // the game's prompts for a controller that is not there).
+    // ED_GLYPHS=xbox, ps, ps4, switch or kb: that set whatever is connected
+    // (to see the game's prompts for a controller that is not there). ps4 and
+    // ps5 use the one PlayStation sheet.
     static const char* const forced = std::getenv("ED_GLYPHS");
     if (forced != nullptr && forced[0] != '\0')
-        return forced;
+        return normalize_glyph_set(forced);
     if (gamepad() == nullptr || g_keyboard_last)
         return "kb";
     return brand() == kPlayStation ? "ps" : brand() == kNintendo ? "switch" : "xbox";
@@ -1238,6 +1381,162 @@ void capture_key(int scancode) {
 // light, coming up quickly and fading back to SDL's first-player blue.
 std::atomic<int> g_cast_alignment{0};
 
+#if defined(__linux__)
+// The kernel playstation driver owns a DualShock's hidraw and keeps the bar's
+// colour in sysfs LED files. A rumble report from that driver sends the sysfs
+// colour again, so writing those files is the one that sticks. hidraw is the
+// fallback for when SDL could not open it (it is root-only until the seat is
+// tagged) and the LED files are not writable either.
+struct LightPath {
+    std::string joy;
+    std::string red, green, blue, hidraw;
+    bool usb = false;
+};
+
+std::string canon(const std::string& path) {
+    char buf[PATH_MAX];
+    return realpath(path.c_str(), buf) != nullptr ? std::string(buf) : std::string();
+}
+
+LightPath light_path(SDL_Gamepad* pad) {
+    static LightPath cached;
+    SDL_Joystick* joy = SDL_GetGamepadJoystick(pad);
+    const char* dev = joy != nullptr ? SDL_GetJoystickPath(joy) : nullptr;
+    if (dev == nullptr)
+        return {};
+    if (cached.joy == dev && !cached.red.empty())
+        return cached;
+    LightPath out;
+    out.joy = dev;
+    const std::string devpath = dev;
+    const auto slash = devpath.rfind('/');
+    const std::string node = slash != std::string::npos ? devpath.substr(slash + 1) : devpath;
+    std::string hid;
+    // SDL uses hidraw once the seat can open it. The event node is the fallback.
+    if (node.rfind("hidraw", 0) == 0) {
+        hid = canon("/sys/class/hidraw/" + node + "/device");
+        out.hidraw = devpath;
+    } else {
+        const std::string input_dev = canon("/sys/class/input/" + node + "/device");
+        const auto input_cut = input_dev.rfind('/');
+        if (input_cut == std::string::npos)
+            return {};
+        const std::string input_dir = input_dev.substr(0, input_cut);
+        const auto hid_cut = input_dir.rfind('/');
+        if (hid_cut == std::string::npos)
+            return {};
+        hid = input_dir.substr(0, hid_cut);
+        if (DIR* dir = opendir((hid + "/hidraw").c_str())) {
+            while (const dirent* ent = readdir(dir))
+                if (ent->d_name[0] != '.') {
+                    out.hidraw = std::string("/dev/") + ent->d_name;
+                    break;
+                }
+            closedir(dir);
+        }
+    }
+    if (hid.empty())
+        return {};
+    if (DIR* dir = opendir((hid + "/leds").c_str())) {
+        while (const dirent* ent = readdir(dir)) {
+            const std::string name = ent->d_name;
+            const std::string file = hid + "/leds/" + name + "/brightness";
+            if (name.size() > 4 && name.compare(name.size() - 4, 4, ":red") == 0)
+                out.red = file;
+            else if (name.size() > 6 && name.compare(name.size() - 6, 6, ":green") == 0)
+                out.green = file;
+            else if (name.size() > 5 && name.compare(name.size() - 5, 5, ":blue") == 0)
+                out.blue = file;
+        }
+        closedir(dir);
+    }
+    if (out.red.empty())
+        return {};
+    if (FILE* f = std::fopen((hid + "/uevent").c_str(), "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof line, f) != nullptr)
+            if (std::strncmp(line, "HID_ID=0003", 11) == 0)
+                out.usb = true;
+        std::fclose(f);
+    }
+    return cached = out;
+}
+
+bool write_text(const std::string& path, const char* text) {
+    const int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    const size_t n = std::strlen(text);
+    const bool ok = write(fd, text, n) == static_cast<ssize_t>(n);
+    close(fd);
+    return ok;
+}
+
+bool sysfs_light(const LightPath& path, int r, int g, int b) {
+    if (path.red.empty() || access(path.red.c_str(), W_OK) != 0)
+        return false;
+    char rs[16], gs[16], bs[16];
+    std::snprintf(rs, sizeof rs, "%d\n", r);
+    std::snprintf(gs, sizeof gs, "%d\n", g);
+    std::snprintf(bs, sizeof bs, "%d\n", b);
+    return write_text(path.red, rs) && write_text(path.green, gs) && write_text(path.blue, bs);
+}
+
+// USB DualShock 4 output report, LED only. The rumble bit stays clear so this
+// does not zero the motors the kernel is driving.
+bool hidraw_light(const LightPath& path, int r, int g, int b) {
+    if (!path.usb || path.hidraw.empty())
+        return false;
+    const int fd = open(path.hidraw.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    unsigned char report[32] = {};
+    report[0] = 0x05;
+    report[1] = 0x02;
+    report[6] = static_cast<unsigned char>(r);
+    report[7] = static_cast<unsigned char>(g);
+    report[8] = static_cast<unsigned char>(b);
+    const bool ok = write(fd, report, sizeof report) == static_cast<ssize_t>(sizeof report);
+    close(fd);
+    return ok;
+}
+#endif
+
+void set_light(int r, int g, int b) {
+    SDL_Gamepad* pad = gamepad();
+    if (pad == nullptr)
+        return;
+    r = std::clamp(r, 0, 255);
+    g = std::clamp(g, 0, 255);
+    b = std::clamp(b, 0, 255);
+    const char* how = nullptr;
+#if defined(__linux__)
+    const LightPath path = light_path(pad);
+    if (sysfs_light(path, r, g, b))
+        how = "sysfs";
+    else
+#endif
+        if (SDL_SetGamepadLED(pad, static_cast<Uint8>(r), static_cast<Uint8>(g), static_cast<Uint8>(b)))
+        how = "sdl";
+#if defined(__linux__)
+        else if (hidraw_light(path, r, g, b))
+        how = "hidraw";
+#endif
+    static const char* logged = nullptr;
+    static bool fail_logged = false;
+    if (how != nullptr) {
+        if (logged != how) {
+            logged = how;
+            std::fprintf(stderr, "[controls] light bar: %s\n", how);
+            std::fflush(stderr);
+        }
+    } else if (!fail_logged) {
+        fail_logged = true;
+        std::fprintf(stderr, "[controls] light bar: not writable (Sony hidraw and the LED files are root-only)\n");
+        std::fflush(stderr);
+    }
+}
+
 void light_frame() {
     struct Rgb {
         float r, g, b;
@@ -1251,6 +1550,13 @@ void light_frame() {
     static Rgb shown = kRest, from = kRest, to = kRest;
     static int target = 0;
     static Uint64 since = 0;
+    static bool primed = false;
+    // Rest blue once a pad is there, so a later spell fades back to a colour
+    // we actually sent. Retries until a pad is connected.
+    if (!primed && gamepad() != nullptr) {
+        primed = true;
+        set_light(0, 0, 64);
+    }
     const int want = std::clamp(g_cast_alignment.load(std::memory_order_relaxed), 0, 4);
     const Uint64 now = SDL_GetTicks();
     if (want != target) {
@@ -1265,8 +1571,80 @@ void light_frame() {
     if (since == 0 || (t >= 1.f && shown.r == to.r && shown.g == to.g && shown.b == to.b))
         return;
     shown = {from.r + (to.r - from.r) * t, from.g + (to.g - from.g) * t, from.b + (to.b - from.b) * t};
-    if (SDL_Gamepad* pad = g_pad; pad != nullptr)
-        SDL_SetGamepadLED(pad, static_cast<Uint8>(shown.r), static_cast<Uint8>(shown.g), static_cast<Uint8>(shown.b));
+    set_light(static_cast<int>(shown.r), static_cast<int>(shown.g), static_cast<int>(shown.b));
+}
+
+// The keyboard and PlayStation sheets, both the in-game icons and the parchment
+// copies, plus the DualShock 4 cases Dante detects by vendor and by name.
+void report_glyphs() {
+    attach_virtual_pad();
+    struct Case {
+        SDL_GamepadType type;
+        Uint16 vendor, product;
+        const char* name;
+        Brand want;
+    };
+    const Case cases[] = {
+        {SDL_GAMEPAD_TYPE_UNKNOWN, 0x054C, 0x09CC, "Wireless Controller", kPlayStation},
+        {SDL_GAMEPAD_TYPE_UNKNOWN, 0x054C, 0x05C4, "", kPlayStation},
+        {SDL_GAMEPAD_TYPE_UNKNOWN, 0, 0, "DualShock 4", kPlayStation},
+        {SDL_GAMEPAD_TYPE_PS4, 0, 0, "", kPlayStation},
+        {SDL_GAMEPAD_TYPE_PS5, 0x054C, 0x0CE6, "DualSense", kPlayStation},
+        {SDL_GAMEPAD_TYPE_UNKNOWN, 0x045E, 0x02EA, "Xbox Wireless Controller", kXbox},
+        {SDL_GAMEPAD_TYPE_UNKNOWN, 0x057E, 0x2009, "Pro Controller", kNintendo},
+    };
+    int bad = 0;
+    for (const Case& c : cases)
+        if (brand_of(c.type, c.vendor, c.product, c.name) != c.want)
+            bad++;
+    std::fprintf(stderr, "[glyphs] controller detection %s\n", bad == 0 ? "ok" : "FAILED");
+
+    int missing = 0;
+    auto check = [&](const std::string& rel) {
+        const std::string path = frontend_res_dir() + "/ui/glyphs/" + rel;
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (f == nullptr) {
+            std::fprintf(stderr, "[glyphs] icon missing: %s\n", path.c_str());
+            missing++;
+        } else {
+            std::fclose(f);
+        }
+    };
+    for (int a = 0; a < kActionCount; a++) {
+        const std::string file = key_glyph_file(a);
+        if (file.empty())
+            continue;
+        check(file + ".png");
+        check("ink/" + file + ".png");
+    }
+    for (const char* stick : {"w", "a", "s", "d", "f", "h", "t", "g"}) {
+        check(std::string("kb/") + stick + ".png");
+        check(std::string("ink/kb/") + stick + ".png");
+    }
+    for (const char* id : kNativeIds) {
+        check(std::string("ps/") + id + ".png");
+        check(std::string("ink/ps/") + id + ".png");
+    }
+    for (const char* stick : {"stick_l", "stick_l_left", "stick_l_right", "stick_l_up", "stick_l_down",
+                              "stick_r", "stick_r_left", "stick_r_right", "stick_r_up", "stick_r_down"}) {
+        check(std::string("ps/") + stick + ".png");
+        check(std::string("ink/ps/") + stick + ".png");
+    }
+    check("ink/kb/tab.png");
+    check("ink/ps/rb.png");
+    if (missing == 0)
+        std::fprintf(stderr, "[glyphs] keyboard and ps4 icons present\n");
+
+    const std::string set = glyph_set();
+    SDL_Gamepad* pad = gamepad();
+    if (pad == nullptr) {
+        std::fprintf(stderr, "[glyphs] prompts: %s\n", set.c_str());
+    } else {
+        const char* name = SDL_GetGamepadName(pad);
+        std::fprintf(stderr, "[glyphs] prompts: %s (%s, vendor %04x, product %04x, type %d)\n", set.c_str(),
+                     name != nullptr ? name : "controller", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad),
+                     static_cast<int>(SDL_GetGamepadType(pad)));
+    }
 }
 
 }  // namespace controls
@@ -1286,6 +1664,7 @@ extern "C" void controls_init(void) {
         load_preset(g_layout == kCustom ? kOriginal : g_layout);
     dol_aurora_set_pad0_override(read_pad);
     SDL_AddEventWatch(mark_watch, nullptr);
+    report_glyphs();
 }
 
 extern "C" void controls_note_frame(unsigned long long frame) {

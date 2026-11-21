@@ -21,7 +21,11 @@
 
 #include <RmlUi/Core.h>
 #include <RmlUi_Platform_SDL.h>
+#include <SDL3/SDL_loadso.h>
 #include <SDL3/SDL_filesystem.h>
+#if !defined(__APPLE__)
+#include <vulkan/vulkan.h>
+#endif
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_gamepad.h>
@@ -301,6 +305,7 @@ struct Row {
     bool enabled = true;
     bool browse = false;         // left/right still works while disabled (a slot picker on an empty slot)
     std::string note;            // shown under the menu while selected
+    std::string note_rml;        // markup instead of note (button icons)
     std::function<void(int)> change;  // left/right (-1/+1); null: no value
     std::function<void()> activate;   // A / click; null: same as change(+1)
     std::string section;         // starts a section with this heading
@@ -533,6 +538,20 @@ void build_play() {
     g_rows.push_back(back);
 }
 
+// The connected pad's own icons, two lines. Empty when no pad is connected,
+// so the plain note stays.
+std::string layout_icons(int layout) {
+    if (!controls::pad_connected() || layout == controls::kOriginal)
+        return "";
+    const auto ic = [](const char* id) { return controls::pad_icon(id); };
+    const std::string tome = "Tome " + ic("south") + ic("east") + ic("west") + ic("north") + " " +
+                              ic("lb") + "/" + ic("rb");
+    if (layout == controls::kCustom)
+        return "<div>Your own buttons (Button mapping).</div><div>" + tome + "</div>";
+    return "<div>Attack " + ic("rt") + ic("south") + " · action " + ic("east") + " · aim " + ic("lt") +
+           "</div><div>Sprint " + ic("l3") + " · creep " + ic("r3") + " · " + tome + "</div>";
+}
+
 Row layout_row() {
     Row layout{"Layout", "\u2039 " + std::string(controls::layout_name(controls::layout())) + " \u203a"};
     static const char* const kLayoutNotes[] = {
@@ -540,6 +559,7 @@ Row layout_row() {
         "Attack RT/A, action B, aim LT, sprint L3, creep R3. The Tome: A B X Y, LB/RB page.",
         "Your own buttons (Button mapping). The Tome: A B X Y, LB/RB page."};
     layout.note = kLayoutNotes[controls::layout()];
+    layout.note_rml = layout_icons(controls::layout());
     layout.change = [](int dir) {
         int l = controls::layout();
         cycle(l, controls::kLayoutCount, dir);
@@ -562,7 +582,7 @@ Row vibration_row() {
 // values, applied at once.
 namespace enhancement {
 enum { kGlow, kOcclusion, kHdr, kShadows, kHdTextures, kFiltering, kCount };
-const char* const kNames[kCount] = {"Glow", "Ambient occlusion", "HDR", "Baked shadows", "HD textures",
+const char* const kNames[kCount] = {"Glow", "Ambient occlusion", "HDR", "Baked shadows", "Textures",
                                     "Texture filtering"};
 const char* const kLevels[] = {"Off", "Soft", "Strong"};
 
@@ -580,7 +600,7 @@ std::string value(int which) {
     case kOcclusion: return kLevels[g_settings.ssao];
     case kHdr: return available(which) ? on_off(g_settings.hdr) : "Not on this display";
     case kShadows: return g_settings.sharp_shadows ? "Sharp" : "Original";
-    case kHdTextures: return available(which) ? on_off(g_settings.hd_textures) : "No pack";
+    case kHdTextures: return available(which) ? (g_settings.hd_textures ? "HD" : "Original") : "No pack";
     case kFiltering: return g_settings.anisotropy <= 1 ? "Off" : std::to_string(g_settings.anisotropy) + "x";
     default: return "";
     }
@@ -613,7 +633,7 @@ const char* const kNotes[kCount] = {
     "Corners, creases and the ground round feet darken where light can't reach, worked out from depth each frame.",
     "On an HDR display, glowing light shines brighter than white.",
     "The rooms' light and shadow: Sharp upscales it as each room loads, Original keeps the disc's soft, blocky maps.",
-    "The texture pack in your textures folder.",
+    "Original is the art on the disc. HD is the upgraded pack in your textures folder.",
     "With the HD textures, floors and walls at a slant stay sharp into the distance. 16x is the sharpest.",
 };
 
@@ -638,6 +658,116 @@ std::string pack_place() {
 #endif
 }
 
+// The GPU's largest 2D texture. Modes bigger than this cannot be drawn.
+// Linux asks Vulkan. Apple Silicon draws 16384² and this build has no Vulkan
+// SDK. 8192 if a Vulkan driver cannot be asked.
+int gpu_max_image_2d() {
+    static int cached = -1;
+    if (cached >= 0)
+        return cached;
+#if defined(__APPLE__)
+    cached = 16384;
+    return cached;
+#else
+    cached = 8192;
+    SDL_SharedObject* lib = SDL_LoadObject("libvulkan.so.1");
+    if (lib == nullptr)
+        return cached;
+    auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(lib, "vkGetInstanceProcAddr"));
+    if (get == nullptr)
+        return cached;
+    auto create = reinterpret_cast<PFN_vkCreateInstance>(get(nullptr, "vkCreateInstance"));
+    auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(get(nullptr, "vkDestroyInstance"));
+    if (create == nullptr)
+        return cached;
+    VkInstanceCreateInfo info{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (create(&info, nullptr, &instance) != VK_SUCCESS)
+        return cached;
+    auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get(instance, "vkEnumeratePhysicalDevices"));
+    auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance, "vkGetPhysicalDeviceProperties"));
+    uint32_t count = 0;
+    if (enumerate != nullptr && properties != nullptr && enumerate(instance, &count, nullptr) == VK_SUCCESS &&
+        count > 0) {
+        std::vector<VkPhysicalDevice> devices(count);
+        if (enumerate(instance, &count, devices.data()) == VK_SUCCESS) {
+            uint32_t best = 0;
+            for (uint32_t i = 0; i < count; i++) {
+                VkPhysicalDeviceProperties props{};
+                properties(devices[i], &props);
+                if (props.limits.maxImageDimension2D > best)
+                    best = props.limits.maxImageDimension2D;
+            }
+            if (best >= 1024)
+                cached = static_cast<int>(best);
+        }
+    }
+    if (destroy != nullptr)
+        destroy(instance, nullptr);
+    SDL_UnloadObject(lib);
+    return cached;
+#endif
+}
+
+// Heights the Resolution row offers. 0 is first and means the window's own
+// pixels. 720, 1080, 1440 and 2160 (4K) are internal pictures, the same idea
+// as Dante's 720p / 1440p / 4K scales: they stay listed when the window is
+// shorter, and the present pass scales them to fit. A display mode as tall as
+// the window is the native entry, not a second choice. Anything whose picture
+// would be wider than the GPU's 2D limit (16384, so 32:9 at 4K still fits) is
+// left out.
+std::vector<int> display_heights() {
+    const int gpu = gpu_max_image_2d();
+    uint32_t win_w = 0, win_h = 0;
+    dol_aurora_get_display_info(nullptr, &win_w, &win_h);
+    const int native_h = static_cast<int>(win_h);
+    const float aspect = g_settings.aspect == 1   ? 4.f / 3.f
+                         : g_settings.aspect == 4 ? 21.f / 9.f
+                         : g_settings.aspect == 5 ? 32.f / 9.f
+                                                  : 16.f / 9.f;
+    std::vector<int> heights{0};
+    auto add = [&](int h) {
+        if (h < 480 || h > gpu)
+            return;
+        const int w = static_cast<int>(std::lround(static_cast<double>(h) * aspect));
+        if (w < 640 || w > gpu)
+            return;
+        if (std::find(heights.begin(), heights.end(), h) == heights.end())
+            heights.push_back(h);
+    };
+    for (int preset : {720, 1080, 1440, 2160})
+        add(preset);
+    if (g_settings.render_height > 0)
+        add(g_settings.render_height);
+    int display_count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&display_count);
+    for (int i = 0; displays != nullptr && i < display_count; i++) {
+        int mode_count = 0;
+        SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(displays[i], &mode_count);
+        for (int m = 0; modes != nullptr && m < mode_count; m++) {
+            const float density = modes[m]->pixel_density > 0.f ? modes[m]->pixel_density : 1.f;
+            const int h = static_cast<int>(std::lround(modes[m]->h * density));
+            if (native_h > 0 && h >= native_h)
+                continue;
+            add(h);
+        }
+        SDL_free(modes);
+    }
+    SDL_free(displays);
+    std::sort(heights.begin() + 1, heights.end(), std::greater<int>());
+    return heights;
+}
+
+void log_display_modes() {
+    const std::vector<int> heights = display_heights();
+    uint32_t win_w = 0, win_h = 0;
+    dol_aurora_get_display_info(nullptr, &win_w, &win_h);
+    std::fprintf(stderr, "[display] gpu max %d, window %ux%u, choices:", gpu_max_image_2d(), win_w, win_h);
+    for (int h : heights)
+        std::fprintf(stderr, " %s", h == 0 ? "native" : std::to_string(h).c_str());
+    std::fprintf(stderr, "\n");
+}
+
 void build_options() {
     static const char* const kAspect[] = {"16:9", "4:3", "16:9", "16:9", "21:9", "32:9"};
     // Each resolution as the pixels it draws at, for the display shape in use:
@@ -650,9 +780,10 @@ void build_options() {
                                                           : 16.f / 9.f;
     uint32_t win_w = 0, win_h = 0;
     dol_aurora_get_display_info(nullptr, &win_w, &win_h);
-    auto size_label = [&](int scale) {
+    const std::vector<int> heights = display_heights();
+    auto size_label = [&](int lines) {
         uint32_t w, h;
-        if (scale == 0) {
+        if (lines <= 0) {
             w = win_w;
             h = win_h;
             if (h != 0 && static_cast<float>(w) / h > display_aspect)
@@ -660,8 +791,7 @@ void build_options() {
             else if (display_aspect > 0.f)
                 h = static_cast<uint32_t>(w / display_aspect + 0.5f);
         } else {
-            static const uint32_t kLines[] = {0, 720, 1080, 1440, 2160};
-            h = kLines[scale];
+            h = static_cast<uint32_t>(lines);
             w = static_cast<uint32_t>(h * display_aspect + 0.5f);
         }
         return std::to_string(w) + "\u00d7" + std::to_string(h);
@@ -669,21 +799,45 @@ void build_options() {
 #ifdef __PROSPERO__
     const char* const kNative = "Screen (";  // no window on a console
 #else
-    const char* const kNative = "Window (";
+    const char* const kNative = g_settings.window_mode != 0 ? "Native (" : "Window (";
 #endif
-    const std::string kScale[] = {
-        kNative + size_label(0) + ")", "720p (" + size_label(1) + ")",
-        "1080p (" + size_label(2) + ")", "1440p (" + size_label(3) + ")",
-        "4K (" + size_label(4) + ")"};
+    int height_at = 0;
+    for (int i = 0; i < static_cast<int>(heights.size()); i++)
+        if (heights[i] == g_settings.render_height)
+            height_at = i;
+    auto titled = [&](int lines) {
+        const std::string size = size_label(lines);
+        if (lines == 2160)
+            return std::string("4K ") + size;
+        if (lines == 1440)
+            return std::string("1440p ") + size;
+        if (lines == 1080)
+            return std::string("1080p ") + size;
+        if (lines == 720)
+            return std::string("720p ") + size;
+        return size;
+    };
+    const std::string scale_value = heights[height_at] == 0 ? kNative + size_label(0) + ")"
+                                                            : titled(heights[height_at]);
 
 #ifndef __PROSPERO__
-    Row full{"Fullscreen", on_off(g_settings.fullscreen)};
+    static const char* const kWindowModes[] = {"Windowed", "Borderless", "Fullscreen"};
+    const int window_mode = g_settings.window_mode >= 0 && g_settings.window_mode <= 2
+                                ? g_settings.window_mode : 0;
+    Row full{"Window", kWindowModes[window_mode]};
     full.section = "I \u00b7 Display";
-    full.change = [](int) { g_settings.fullscreen = !g_settings.fullscreen; changed(); };
+    full.note = "Windowed is a resizable window and keeps its size. Borderless fills the "
+                "screen with no frame. Fullscreen covers the display.";
+    full.change = [](int dir) {
+        int mode = g_settings.window_mode;
+        cycle(mode, 3, dir);
+        g_settings.window_mode = mode;
+        changed();
+    };
     g_rows.push_back(full);
 #endif
 
-    Row scale{"Resolution", kScale[g_settings.render_scale]};
+    Row scale{"Resolution", scale_value};
 #ifdef __PROSPERO__
     // The PS5 has no window: the picture always fills the screen, so no
     // Fullscreen row, and the section starts here.
@@ -692,9 +846,18 @@ void build_options() {
 #ifdef __PROSPERO__
     scale.note = "Screen draws at your TV's own resolution; the others draw at that size and scale to fit.";
 #else
-    scale.note = "Window draws at your screen's own resolution; the others draw at that size and scale to fit.";
+    scale.note = "Window draws at this window's pixels. 720p, 1080p, 1440p and 4K are internal "
+                 "pictures, scaled to fit, so 4K does not need a 4K display.";
 #endif
-    scale.change = [](int dir) { cycle(g_settings.render_scale, 5, dir); changed(); };
+    scale.change = [heights](int dir) {
+        int at = 0;
+        for (int i = 0; i < static_cast<int>(heights.size()); i++)
+            if (heights[i] == g_settings.render_height)
+                at = i;
+        cycle(at, static_cast<int>(heights.size()), dir);
+        g_settings.render_height = heights[at];
+        changed();
+    };
     g_rows.push_back(scale);
 
     // Frames in between the game's own 60 a second (the renderer blends the
@@ -707,15 +870,28 @@ void build_options() {
     const int screen_hz = dol_aurora_screen_refresh();
     const bool faster = count > 1;
     int shown = 60;
-    if (g_settings.frame_rate != 60 && faster) {
+    for (int i = 0; i < count; i++)
+        if (choices[i] == g_settings.frame_rate)
+            shown = g_settings.frame_rate;
+    if (shown == 60 && g_settings.frame_rate != 60 && g_settings.frame_rate != 0 && faster)
         shown = screen_hz >= 75 ? screen_hz : choices[count - 1];
-        for (int i = 0; i < count; i++)
-            if (choices[i] == g_settings.frame_rate)
-                shown = g_settings.frame_rate;
-    }
-    Row rate{"Frame rate", std::to_string(shown)};
+    const auto rate_label = [](int hz) {
+        return hz == 0 ? std::string("Variable") : std::to_string(hz);
+    };
+    bool has_variable = false;
+    for (int i = 0; i < count; i++)
+        if (choices[i] == 0)
+            has_variable = true;
+    Row rate{"Frame rate", rate_label(shown)};
     rate.enabled = faster;
-    if (faster) {
+    if (shown == 0) {
+        rate.note = "The game still steps 60 times a second. Pictures follow this display, from its "
+                    "slowest rate to its fastest, with a blended frame in between when it is faster.";
+    } else if (faster && has_variable) {
+        rate.note = "Above 60, frames are drawn between the game's own, blended from the last two: "
+                    "smoother motion, at most one game frame more delay. Variable follows a display "
+                    "that can change its rate, instead of locking one number.";
+    } else if (faster) {
         rate.note = "Above 60, frames are drawn between the game's own, blended from the last two: "
                     "smoother motion, at most one game frame more delay.";
     } else {
@@ -737,13 +913,14 @@ void build_options() {
                 at = i;
         cycle(at, count, dir);
         g_settings.frame_rate = choices[at];
+        g_settings.variable_refresh = choices[at] == 0 ? 1 : 0;
         changed();
     };
     g_rows.push_back(rate);
 
     Row aspect{"Aspect ratio", kAspect[g_settings.aspect]};
-    aspect.note = "16:9 is the game's own widescreen view, not stretched; 21:9 and 32:9 widen it for "
-                  "ultrawide screens.";
+    aspect.note = "16:9 is the game's own widescreen view. 21:9 and 32:9 widen that view and move "
+                  "the side prompts out to the screen's edges.";
     aspect.change = [](int dir) {
         static const int kChoices[] = {1, 2, 4, 5};  // 4:3, 16:9, 21:9, 32:9
         int at = 1;
@@ -805,7 +982,7 @@ void build_options() {
             r.enabled = available(which);
             r.note = kNotes[which];
             if (which == kHdTextures)
-                r.note = available(which) ? "The texture pack in your textures folder (" +
+                r.note = available(which) ? "Original is the art on the disc. HD is the upgraded pack (" +
                                                 std::to_string(texpack_count()) + " images)."
                                           : "Put a texture pack (Dolphin's tex1_ files) in " + pack_place() + ".";
             r.change = [which](int dir) { change(which, dir); };
@@ -1282,6 +1459,29 @@ void build_problem() {
     g_rows.push_back(quit);
 }
 
+// Accept is the bottom face button, back is the right one: Cross and Circle
+// on a PlayStation pad, A and B on Xbox, B and A on a Switch. Letters when
+// no pad is connected.
+std::string menu_hint() {
+    const bool problem = g_screen == Screen::Problem;
+    const bool resume = g_screen == Screen::InGame || g_screen == Screen::Debug;
+    const std::string select = controls::pad_icon("south");
+    const std::string back = controls::pad_icon("east");
+    std::string s = "Up/Down choose";
+    if (!problem)
+        s += " &#183; Left/Right change";
+    s += " &#183; ";
+    s += select.empty() ? "A select" : select + " select";
+    if (!problem) {
+        s += " &#183; ";
+        if (back.empty())
+            s += resume ? "B resume" : "B back";
+        else
+            s += back + (resume ? " resume" : " back");
+    }
+    return s;
+}
+
 void render() {
     if (g_doc == nullptr)
         return;
@@ -1325,15 +1525,14 @@ void render() {
     g_doc->GetElementById("menu1")->SetInnerRML(rml[1]);
     // The help note sits under the page holding the chosen row.
     const bool have = g_selected < static_cast<int>(g_rows.size());
-    const std::string note = have ? escape(g_rows[g_selected].note) : "";
+    const std::string note =
+        !have ? ""
+        : !g_rows[g_selected].note_rml.empty() ? g_rows[g_selected].note_rml
+                                               : escape(g_rows[g_selected].note);
     const int note_page = have && g_rows[g_selected].page == 1 ? 1 : 0;
     g_doc->GetElementById("note0")->SetInnerRML(note_page == 0 ? note : "");
     g_doc->GetElementById("note1")->SetInnerRML(note_page == 1 ? note : "");
-    g_doc->GetElementById("hint")->SetInnerRML(
-        g_screen == Screen::InGame || g_screen == Screen::Debug
-            ? "Up/Down choose &#183; Left/Right change &#183; A select &#183; B resume"
-        : g_screen == Screen::Problem ? "Up/Down choose &#183; A select"
-                                      : "Up/Down choose &#183; Left/Right change &#183; A select &#183; B back");
+    g_doc->GetElementById("hint")->SetInnerRML(menu_hint());
     g_doc->SetClass("spread", spread);
     // The main menu opens with the emblem instead of a heading.
     g_doc->SetClass("branded", g_screen == Screen::Launcher);
@@ -1607,6 +1806,7 @@ bool run_menu() {
     bool open = true;
     while (!g_close) {
         update_cursor(true);
+        controls::light_frame();
         if (controls::capturing()) {
             const bool done = controls::poll_capture();
             if (done || !controls::capturing()) {
@@ -1720,6 +1920,7 @@ extern "C" void frontend_imgui_init(void) {
 extern "C" void frontend_init(int argc, char** argv) {
     g_argc = argc;
     g_argv = argv;
+    log_display_modes();
     // Load the menus now so their key listener hears Esc even when the
     // launcher is skipped (quick-load and test runs).
     ensure_ui();
@@ -2172,10 +2373,7 @@ Frame level_frame() {
     return {up, h, unit3(cross3(h, up))};
 }
 
-int current_lines() {
-    static const int kRenderLines[] = {0, 720, 1080, 1440, 2160};
-    return kRenderLines[std::clamp(g_settings.render_scale, 0, 4)];
-}
+int current_lines() { return std::max(g_settings.render_height, 0); }
 
 struct Row {
     std::vector<std::string> pad, keys;  // glyph files: the controller's, the keyboard's
@@ -2213,7 +2411,7 @@ void draw() {
     const std::vector<Row> settings = {
         {{"south"}, {"1"}, "HDR: " + (available(kHdr) ? on(g_settings.hdr) : std::string("Not on this display"))},
         {{"east"}, {"2"}, "Glow: " + value(kGlow)},
-        {{"west"}, {"3"}, "HD textures: " + (available(kHdTextures) ? on(g_settings.hd_textures) : std::string("No pack"))},
+        {{"west"}, {"3"}, "Textures: " + value(kHdTextures)},
         {{"north"}, {"4"}, "Shadows: " + value(kShadows)},
         {{"l3"}, {"5"}, "Ambient occlusion: " + value(kOcclusion)},
         {{"dup", "ddown"}, {"page_up", "page_down"}, std::string("Resolution: ") + kLineNames[g_resolution]},

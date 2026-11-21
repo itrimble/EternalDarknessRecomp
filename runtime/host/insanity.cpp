@@ -7,6 +7,7 @@
 
 #include "gxruntime/aurora_backend.h"
 #include "host/buttons.h"
+#include "host/controls.h"
 #include "host/frontend.h"
 #include "host/report.h"
 
@@ -774,7 +775,10 @@ bool deck_not_responding(const Step& s) {
         d->AddText(ui, 15.f * k, ImVec2{x, sc.y - bar + (bar - ls.y) * 0.5f}, rgba(0xdc, 0xde, 0xdf, fade), label);
         const float icon = 24.f * k;
         x -= icon + 8.f * k;
-        if (ImTextureID id = picture(std::string("ui/glyphs/xbox/") + button + ".png"); id != 0)
+        const char* fam = controls::pad_family();
+        if (fam == nullptr)
+            fam = "xbox";
+        if (ImTextureID id = picture(std::string("ui/glyphs/") + fam + "/" + button + ".png"); id != 0)
             d->AddImage(id, ImVec2{x, sc.y - bar + (bar - icon) * 0.5f}, ImVec2{x + icon, sc.y - bar + (bar + icon) * 0.5f},
                         ImVec2{0, 0}, ImVec2{1, 1}, rgba(0xff, 0xff, 0xff, fade));
         x -= 28.f * k;
@@ -1505,7 +1509,7 @@ bool dualsense_dread(const Step& s) {
         return false;
     const double t = s.t;
     if (t >= kFor) {
-        SDL_SetGamepadLED(pad, 0x00, 0x00, 0x40);  // SDL's first player blue
+        controls::set_light(0x00, 0x00, 0x40);  // SDL's first player blue
         SDL_RumbleGamepad(pad, 0, 0, 0);
         if (stiff)
             dualsense_triggers(pad, false);
@@ -1516,7 +1520,7 @@ bool dualsense_dread(const Step& s) {
     const double lub = beat < 0.12 ? 1.0 : beat > 0.24 && beat < 0.34 ? 0.7 : 0.0;
     const double red = std::min(1.0, t / 6.0);
     const double glow = 0.55 + 0.45 * lub;
-    SDL_SetGamepadLED(pad, static_cast<Uint8>(255 * red * glow), 0, static_cast<Uint8>(64 * (1.0 - red) * glow));
+    controls::set_light(static_cast<int>(255 * red * glow), 0, static_cast<int>(64 * (1.0 - red) * glow));
     SDL_RumbleGamepad(pad, lub > 0.0 ? static_cast<Uint16>(0xffff * (0.35 + 0.4 * red) * lub) : 0, 0, 120);
     // The triggers stiffen for the middle four seconds.
     const bool want = t > 4.0 && t < 8.0;

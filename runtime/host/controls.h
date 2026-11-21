@@ -36,6 +36,14 @@ std::string key_label(int action);
 // The same as RmlUi markup with button and key icons (res/ui/glyphs), for the
 // connected controller's family; text where there is no icon.
 std::string pad_glyphs(int action);
+// Ink icon for one input of the connected controller ("south", "east",
+// "west", "north", "lb", ...). Empty when none is connected. Follows that
+// pad's family, not whichever device was used last: a PlayStation pad is
+// Cross, Circle, Square and Triangle.
+std::string pad_icon(const char* id);
+bool pad_connected();
+// "ps", "xbox" or "switch", or nullptr when no controller is connected.
+const char* pad_family();
 std::string key_glyph(int action);
 // The mouse button or wheel direction bound to an action, as a name and icon.
 std::string mouse_label(int action);
@@ -76,6 +84,9 @@ bool fast_forwarding();
 uint64_t last_press_ms();
 // Once a frame (frontend.cpp): the light bar's colour for a spell being cast.
 void light_frame();
+// The light bar now, 0-255 a channel. SDL when the pad accepts it, otherwise
+// the kernel's LED files or a DualShock USB report.
+void set_light(int r, int g, int b);
 
 // Switch layout (Custom starts from the layout in use).
 void set_layout(int layout);
