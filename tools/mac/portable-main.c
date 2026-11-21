@@ -1,7 +1,10 @@
 /* Launcher for the portable app. Finder starts this with a working directory
    that is not the bundle, so the game's relative files (disc, saves, settings,
    card) would miss. This changes to Contents/Resources, points the texture
-   pack and menus at the copies inside the app, and starts the game. */
+   pack and menus at the copies inside the app, and starts the game.
+
+   --no-launcher boots the disc the way the game does (logos, then the title
+   screen, saves on the memory card). The tome menu is the dev launcher. */
 #include <mach-o/dyld.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,8 +58,8 @@ int main(void) {
     setenv("ED_TEXTURE_PACK", tex, 1);
     setenv("ED_ISO", iso, 1);
 
-    execl(game, "Eternal Darkness", dol, "--iso", iso, "--max-blocks", "1000000000000000",
-          (char*)NULL);
+    execl(game, "Eternal Darkness", dol, "--iso", iso, "--no-launcher",
+          "--max-blocks", "1000000000000000", (char*)NULL);
     perror("portable: game");
     return 1;
 }
