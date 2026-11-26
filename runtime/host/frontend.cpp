@@ -4,6 +4,10 @@
 // a controller and the mouse all drive the same rows.
 #include "host/frontend.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>  // TARGET_OS_TV
+#endif
+
 #include "gxruntime/aurora_backend.h"
 #include "host/buttons.h"
 #include "host/camera.h"
@@ -435,12 +439,17 @@ void restart_process() {
     settings_save();
     unsetenv("ED_QUICKLOAD");
     unsetenv("ED_SKIP_INTRO");
-#ifdef _WIN32
+#if TARGET_OS_TV
+    // tvOS starts no other process: the app carries the one disc in its bundle,
+    // so a "restart onto another disc" cannot happen and the current game stays.
+    std::fprintf(stderr, "[frontend] tvOS cannot restart; staying on this disc\n");
+#elif defined(_WIN32)
     _execv(g_argv[0], g_argv);
+    std::fprintf(stderr, "[frontend] restart failed\n");
 #else
     execv(g_argv[0], g_argv);
-#endif
     std::fprintf(stderr, "[frontend] restart failed\n");
+#endif
 }
 
 void start_game(int slot) {

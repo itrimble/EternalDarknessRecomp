@@ -10,6 +10,10 @@
 #endif
 #include "host/report.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>  // TARGET_OS_TV
+#endif
+
 #include "gxruntime/aurora_backend.h"
 #include "host/compat.h"
 #include "host/frontend.h"
@@ -351,6 +355,18 @@ static void install_crash_handlers(void) {
     SetUnhandledExceptionFilter(on_exception);
     signal(SIGABRT, on_abort);
 #else
+#if defined(__APPLE__) && TARGET_OS_TV
+    // tvOS has no sigaltstack; the handlers below still catch a fault on the
+    // thread's own stack, without a separate one for a stack overflow.
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_crash;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    static const int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    for (size_t i = 0; i < sizeof kSignals / sizeof kSignals[0]; i++)
+        sigaction(kSignals[i], &sa, NULL);
+#else
     // Its own stack, so a stack overflow on this thread still reports.
     static char alt[64 * 1024];
     stack_t ss = {0};
@@ -365,6 +381,7 @@ static void install_crash_handlers(void) {
     static const int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
     for (size_t i = 0; i < sizeof kSignals / sizeof kSignals[0]; i++)
         sigaction(kSignals[i], &sa, NULL);
+#endif
 #endif
 }
 

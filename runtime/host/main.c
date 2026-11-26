@@ -38,6 +38,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if TARGET_OS_TV
+#include <errno.h>
+#include <SDL3/SDL_filesystem.h>
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <SDL3/SDL_main.h>  // main() becomes SDL_main: UIApplicationMain runs it
+#endif
 
 #define DEFAULT_DOL_PATH   "generated/main.dol"
 #define DEFAULT_CARD_PATH  "ed-" ED_GAME_ID "-slot-a.dolcard"
@@ -279,6 +292,8 @@ static volatile unsigned long long g_blocks_now;
 
 // Run guest code until it stops (window closed, watchdog, a fault). With the
 // GX thread this is the game thread (dol_aurora_run_game).
+static atomic_ullong g_blocks_run;
+
 static int run_loop(void* user) {
     RunLoop* r = (RunLoop*)user;
     CPUState* cpu = r->cpu;
@@ -295,6 +310,7 @@ static int run_loop(void* user) {
     u32* const pc_hist = g_pc_hist;
     unsigned pc_hist_i = 0;
     while (blocks < max_blocks) {
+        atomic_fetch_add(&g_blocks_run, 1);
         // --call mode: the function returned (blr jumped to the lr sentinel).
         if (call_addr != 0 && cpu->pc == CALL_RETURN_SENTINEL) {
             stop_reason = "called function returned";
@@ -497,17 +513,208 @@ static bool extract_dol(const char* iso, const char* out) {
     return ok;
 }
 
+#if TARGET_OS_TV
+// A tvOS app runs from a read-only bundle and may write only inside its
+// container. The read-only data (res, disc, texture pack, the recompiled DOL)
+// stays in the bundle; settings, saves and the memory card are kept under
+// $HOME/Documents/EternalDarkness, seeded from the bundle on the first run,
+// and the working directory is moved there so the host's relative paths work.
+static char g_tvos_dol[4096];
+
+static void tvos_copy(const char* from, const char* to) {
+    struct stat st;
+    if (stat(to, &st) == 0)
+        return;  // already there: never overwrite a save
+    FILE* in = fopen(from, "rb");
+    if (in == NULL)
+        return;
+    FILE* out = fopen(to, "wb");
+    if (out == NULL) {
+        fclose(in);
+        return;
+    }
+    static char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        fwrite(buf, 1, n, out);
+    fclose(out);
+    fclose(in);
+}
+
+static void tvos_mkdirs(const char* path) {
+    char tmp[4096];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (char* at = tmp + 1; *at != '\0'; at++) {
+        if (*at == '/') {
+            *at = '\0';
+            mkdir(tmp, 0755);
+            *at = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
+static void tvos_setup(void) {
+    char exe[4096];
+    uint32_t len = sizeof exe;
+    if (_NSGetExecutablePath(exe, &len) != 0)
+        return;
+    char* slash = strrchr(exe, '/');
+    if (slash == NULL)
+        return;
+    *slash = '\0';  // the .app directory: a flat bundle on tvOS
+
+    char res[4096], iso[4096], tex[4096];
+    snprintf(res, sizeof res, "%s/res", exe);
+    snprintf(iso, sizeof iso, "%s/dump/GEDP01.iso", exe);
+    snprintf(tex, sizeof tex, "%s/textures", exe);
+    snprintf(g_tvos_dol, sizeof g_tvos_dol, "%s/generated/main.dol", exe);
+
+    // SDL knows where a tvOS app may write, and creates the folder.
+    char dir[4096];
+    char* pref = SDL_GetPrefPath("remnantsecurity", "EternalDarkness");
+    if (pref != NULL) {
+        snprintf(dir, sizeof dir, "%s", pref);
+        SDL_free(pref);
+        // tvOS's preferred path is Library/Caches, which the system may purge;
+        // the saves belong in Documents.
+        char* caches = strstr(dir, "/Library/Caches/");
+        if (caches != NULL) {
+            char preferred[4096];
+            snprintf(preferred, sizeof preferred, "%s", dir);
+            char tail[4096];
+            snprintf(tail, sizeof tail, "%s", caches + strlen("/Library/Caches/"));
+            char docs[4096];
+            snprintf(docs, sizeof docs, "%.*s/Documents", (int)(caches - dir), dir);
+            tvos_mkdirs(docs);
+            snprintf(dir, sizeof dir, "%s/%s", docs, tail);
+            tvos_mkdirs(dir);
+            if (access(dir, W_OK) != 0)
+                snprintf(dir, sizeof dir, "%s", preferred);  // fall back to Caches
+        }
+    } else {
+        const char* home = getenv("HOME");
+        snprintf(dir, sizeof dir, "%s/Documents/EternalDarkness", home != NULL ? home : "/tmp");
+        fprintf(stderr, "[tvos] SDL_GetPrefPath failed: %s\n", SDL_GetError());
+        mkdir(dir, 0755);
+    }
+    char saves[4096], from[4096], to[4096];
+    snprintf(saves, sizeof saves, "%s/saves", dir);
+    mkdir(saves, 0755);
+    if (chdir(dir) != 0)
+        fprintf(stderr, "[tvos] cannot enter %s: %s\n", dir, strerror(errno));
+
+    // First run: the settings, saves and card that travel inside the app.
+    snprintf(from, sizeof from, "%s/settings.ini", exe);
+    tvos_copy(from, "settings.ini");
+    snprintf(from, sizeof from, "%s/saves/boot.state", exe);
+    tvos_copy(from, "saves/boot.state");
+    for (int slot = 1; slot <= 4; slot++) {
+        snprintf(from, sizeof from, "%s/saves/slot%d.state", exe, slot);
+        snprintf(to, sizeof to, "saves/slot%d.state", slot);
+        tvos_copy(from, to);
+    }
+    snprintf(from, sizeof from, "%s/ed-GEDP01-slot-a.dolcard", exe);
+    tvos_copy(from, "ed-GEDP01-slot-a.dolcard");
+    setenv("ED_RES_DIR", res, 1);
+    setenv("ED_ISO", iso, 1);
+    setenv("ED_TEXTURE_PACK", tex, 1);
+    fprintf(stderr, "[tvos] bundle %s, writing %s\n", exe, dir);
+}
+#endif
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <pthread.h>
+// ED_PERF_LOG=1: every two seconds, the CPU each thread of this process used
+// (mach thread times) and the guest block rate. For tuning a TV build against
+// tvOS's CPU limit.
+static void* perf_monitor(void*) {
+    sleep(2);
+    task_t task = mach_task_self();
+    thread_act_array_t prev = NULL;
+    mach_msg_type_number_t prev_count = 0;
+    unsigned long long prev_blocks = atomic_load(&g_blocks_run);
+    double prev_time = 0;
+    unsigned long long prev_cpu[4096] = {0};
+    while (1) {
+        sleep(2);
+        unsigned long long total_ns = 0;
+        thread_act_array_t list = NULL;
+        mach_msg_type_number_t count = 0;
+        if (task_threads(task, &list, &count) != KERN_SUCCESS)
+            break;
+        char line[8192];
+        int at = snprintf(line, sizeof line, "[perf] threads=%u", count);
+        for (mach_msg_type_number_t i = 0; i < count && i < 4096; i++) {
+            thread_basic_info_data_t info;
+            mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(list[i], THREAD_BASIC_INFO, (thread_info_t)&info, &n) == KERN_SUCCESS) {
+                const unsigned long long cpu = (unsigned long long)info.user_time.seconds * 1000000000ull +
+                                               (unsigned long long)info.user_time.microseconds * 1000ull +
+                                               (unsigned long long)info.system_time.seconds * 1000000000ull +
+                                               (unsigned long long)info.system_time.microseconds * 1000ull;
+                const unsigned long long delta = cpu >= prev_cpu[i] ? cpu - prev_cpu[i] : 0;
+                prev_cpu[i] = cpu;
+                total_ns += delta;
+                const char tag = info.run_state == TH_STATE_RUNNING ? 'R' : info.run_state == TH_STATE_WAITING ? 'W' : 'o';
+                at += snprintf(line + at, sizeof line - (size_t)at, " %c%llu", tag,
+                               (unsigned long long)(delta / 2000000ull));  // % of one core
+            }
+            mach_port_deallocate(task, list[i]);
+        }
+        const unsigned long long blocks = atomic_load(&g_blocks_run);
+        static unsigned long long prev_present = 0;
+        const unsigned long long present = dol_aurora_present_count();
+        at += snprintf(line + at, sizeof line - (size_t)at, " | fps=%llu cpu=%llu%% blocks/s=%llu",
+                       (unsigned long long)((present - prev_present) / 2ull),
+                       (unsigned long long)(total_ns / 20000000ull),  // % of one core
+                       (unsigned long long)((blocks - prev_blocks) / 2ull));
+        prev_present = present;
+        fprintf(stderr, "%s\n", line);
+        prev_blocks = blocks;
+        (void)prev; (void)prev_count; (void)prev_time;
+        if (list != NULL && count > 0)
+            vm_deallocate(task, (vm_address_t)list, count * sizeof(thread_t));
+    }
+    return NULL;
+}
+#endif
+
+#ifdef ED_AURORA
+#endif
+
 int main(int argc, char** argv) {
     // Keep stdout/stderr unbuffered so diagnostics are not lost when a worker
     // thread calls abort() (e.g. an Aurora FATAL) before buffered output is
     // flushed.
     setvbuf(stderr, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
+#if TARGET_OS_TV
+    tvos_setup();
+#ifdef ED_PROFILE_QUICKLOAD
+    // Profiling builds (xctrace --launch passes no environment): start in a
+    // save so a device time profile lands in gameplay, not the launcher.
+    if (getenv("ED_QUICKLOAD") == NULL)
+        setenv("ED_QUICKLOAD", ED_PROFILE_QUICKLOAD, 1);
+#endif
+#endif
+#if defined(__APPLE__)
+    if (getenv("ED_PERF_LOG") != NULL) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, perf_monitor, NULL) == 0)
+            pthread_detach(th);
+    }
+#endif
 #ifdef ED_AURORA
     report_init();
 #endif
     gap_report_reset();
+#if TARGET_OS_TV
+    const char* dol_path = g_tvos_dol[0] != '\0' ? g_tvos_dol : DEFAULT_DOL_PATH;
+#else
     const char* dol_path = DEFAULT_DOL_PATH;
+#endif
     const char* iso_path = NULL;
     const char* card_path = NULL;
     const char* card_b_path = NULL;
@@ -619,9 +826,18 @@ int main(int argc, char** argv) {
         .graphics_logging = getenv("ED_GFX_LOG") != NULL,
         .force_untextured =
             getenv("ED_GFX_FORCE_UNTEXTURED") != NULL,
+#if TARGET_OS_TV
+        // A TV has one full-screen picture; the Mac window setting means nothing.
+        .start_fullscreen = true,
+#else
         .start_fullscreen = g_settings.window_mode == 2,
+#endif
         .imgui_init = frontend_imgui_init,
+#if TARGET_OS_TV
+        .start_window_mode = 2,
+#else
         .start_window_mode = g_settings.window_mode,
+#endif
     };
     // --call mode runs one pure-compute function with no rendering: skip Aurora
     // init so it runs headless (no window), agent-drivable and side-effect-free.

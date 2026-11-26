@@ -2,6 +2,10 @@
 // keys keep their defaults.
 #include "host/settings.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #ifdef ED_AURORA
 #include <aurora/gfx.h>
 #include "gxruntime/aurora_backend.h"
@@ -184,6 +188,12 @@ void settings_load(void) {
             snprintf(g_settings.disc, sizeof g_settings.disc, "%s", value);
     }
     fclose(f);
+#if TARGET_OS_TV
+    // This build's tvOS Metal layer does not take EDR content
+    // (SetSurfaceExtendedRange returns false there), so an HDR setting would
+    // tone-map for a range the screen cannot show: off until that path exists.
+    g_settings.hdr = false;
+#endif
 }
 
 static void capture_window_size(void) {
