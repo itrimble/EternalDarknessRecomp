@@ -1,5 +1,5 @@
 diff --git a/backends/aurora/aurora_backend.cpp b/backends/aurora/aurora_backend.cpp
-index d94f811..4a50f4f 100644
+index d94f811..b4ae013 100644
 --- a/backends/aurora/aurora_backend.cpp
 +++ b/backends/aurora/aurora_backend.cpp
 @@ -19,9 +19,25 @@
@@ -28,7 +28,7 @@ index d94f811..4a50f4f 100644
  
  #include <gx/fifo.hpp>
  #include <gx/gx.hpp>
-@@ -30,25 +46,94 @@
+@@ -30,25 +46,99 @@
  #include <cstdio>
  #include <cstdlib>
  #include <cstring>
@@ -68,6 +68,7 @@ index d94f811..4a50f4f 100644
 +namespace aurora::webgpu {
 +void set_hdr(bool on) noexcept;
 +bool hdr_available() noexcept;
++void set_picture_gain(float gain) noexcept;
 +}
  namespace aurora::gfx::gxcore {
  bool submit_draw_plan(const gxruntime::gxcore::DrawPlan& plan);
@@ -115,6 +116,10 @@ index d94f811..4a50f4f 100644
 +void set_frame_buffer_scale(float scale);
 +void set_frame_buffer_height(int height);
 +void set_fullscreen(bool fullscreen);
++void set_startup_window_mode(int mode);
++void set_window_mode(int mode, int logical_w, int logical_h);
++void get_windowed_size(int* width, int* height);
++void lock_minimum_size();
 +void set_frame_buffer_aspect_fit(bool fit);
 +} // namespace aurora::window
 +
@@ -123,7 +128,7 @@ index d94f811..4a50f4f 100644
  // Forward for continuous EFB readback attach (fork-internal).
  namespace aurora::gfx::efb_readback {
  void set_continuous(bool enabled) noexcept;
-@@ -57,10 +142,24 @@ bool peek(const std::uint8_t** rgba, std::uint32_t* width,
+@@ -57,10 +147,24 @@ bool peek(const std::uint8_t** rgba, std::uint32_t* width,
            std::uint32_t* height) noexcept;
  } // namespace aurora::gfx::efb_readback
  
@@ -149,7 +154,7 @@ index d94f811..4a50f4f 100644
  bool g_graphics_log = false;
  bool g_force_untextured = false;
  bool g_gx_core_enabled = true; // gxcore is the default renderer; DOL_GX_CORE=0 opts out
-@@ -79,9 +178,213 @@ SDL_AudioStream* g_audio_stream = nullptr;
+@@ -79,9 +183,213 @@ SDL_AudioStream* g_audio_stream = nullptr;
  bool g_audio_playing = false;
  int g_audio_prebuffer_ms = 40;
  int g_audio_max_queue_ms = 250;
@@ -363,7 +368,7 @@ index d94f811..4a50f4f 100644
  struct PendingTextureMetadata {
      bool valid = false;
      const void* data = nullptr;
-@@ -112,6 +415,32 @@ std::array<PendingTlutMetadata, 20> g_pending_tluts{};
+@@ -112,6 +420,32 @@ std::array<PendingTlutMetadata, 20> g_pending_tluts{};
  // validating sink checked. The live Aurora path stays authoritative; this only
  // proves the consumer survives real FIFO traffic ahead of renderer cutover.
  gxruntime::aurora_recomp::RetailGxFrontend g_shadow_frontend;
@@ -396,7 +401,7 @@ index d94f811..4a50f4f 100644
  gxruntime::aurora_recomp::ConsumingAuroraRenderSink g_shadow_packet_sink;
  bool g_shadow_frontend_enabled = false;
  bool g_shadow_frontend_failed = false;
-@@ -124,9 +453,17 @@ bool g_shadow_frontend_failed = false;
+@@ -124,9 +458,17 @@ bool g_shadow_frontend_failed = false;
  gxruntime::gxcore::GxCoreSink g_core_sink;
  unsigned long long g_core_submitted = 0;
  unsigned long long g_core_rejected = 0;
@@ -414,7 +419,7 @@ index d94f811..4a50f4f 100644
      if (aurora::gfx::gxcore::submit_draw_plan(plan))
          ++g_core_submitted;
      else
-@@ -244,6 +581,7 @@ void log_callback(AuroraLogLevel level, const char* module, const char* message,
+@@ -244,6 +586,7 @@ void log_callback(AuroraLogLevel level, const char* module, const char* message,
  }
  
  void poll_events() {
@@ -422,7 +427,7 @@ index d94f811..4a50f4f 100644
      const AuroraEvent* event = aurora_update();
      while (event != nullptr && event->type != AURORA_NONE) {
          if (event->type == AURORA_EXIT)
-@@ -379,13 +717,39 @@ unsigned long long g_trace_present_scope_frame = 0ull;
+@@ -379,13 +722,39 @@ unsigned long long g_trace_present_scope_frame = 0ull;
  bool g_trace_frame_begun = false;
  unsigned long long g_trace_frames_recorded = 0ull;
  gxruntime::aurora_recomp::trace::TraceWriter g_trace_writer;
@@ -469,7 +474,7 @@ index d94f811..4a50f4f 100644
  
  unsigned long long trace_current_frame() {
      return g_trace_present_scope_frame != 0ull ? g_trace_present_scope_frame
-@@ -435,6 +799,17 @@ bool trace_should_record() {
+@@ -435,6 +804,17 @@ bool trace_should_record() {
          g_trace_writer.frame_begin(static_cast<u32>(frame));
          g_trace_frame_begun = true;
          ++g_trace_frames_recorded;
@@ -487,7 +492,7 @@ index d94f811..4a50f4f 100644
      }
      return true;
  }
-@@ -442,18 +817,46 @@ bool trace_should_record() {
+@@ -442,18 +822,46 @@ bool trace_should_record() {
  void trace_record_mem_update(u32 address, u32 size, const void* data) {
      if (size == 0 || data == nullptr || !trace_should_record())
          return;
@@ -543,7 +548,7 @@ index d94f811..4a50f4f 100644
  }
  
  void trace_close_and_log() {
-@@ -491,6 +894,10 @@ void trace_on_present() {
+@@ -491,6 +899,10 @@ void trace_on_present() {
          trace_close_and_log();
      g_trace_present_scope_frame = 0ull;
      g_trace_frame_begun = false;
@@ -554,7 +559,7 @@ index d94f811..4a50f4f 100644
  }
  // ---------------------------------------------------------------------------
  
-@@ -514,11 +921,64 @@ void shadow_frontend_set_array(u32 attr, u32 guest_address, u8 stride) {
+@@ -514,11 +926,64 @@ void shadow_frontend_set_array(u32 attr, u32 guest_address, u8 stride) {
      }
  }
  
@@ -619,7 +624,7 @@ index d94f811..4a50f4f 100644
      const void* data = nullptr;
      u32 available = 0;
      if (!g_guest_address_resolver(g_guest_address_resolver_user, address, size,
-@@ -587,6 +1047,45 @@ void shadow_frontend_call_display_list(const void* data, u32 size) {
+@@ -587,6 +1052,45 @@ void shadow_frontend_call_display_list(const void* data, u32 size) {
      }
  }
  
@@ -665,7 +670,7 @@ index d94f811..4a50f4f 100644
  void shadow_frontend_write(u64 value, u8 size) {
      if (!g_shadow_frontend_enabled || g_shadow_frontend_failed)
          return;
-@@ -615,24 +1114,7 @@ void shadow_frontend_write(u64 value, u8 size) {
+@@ -615,24 +1119,7 @@ void shadow_frontend_write(u64 value, u8 size) {
      }
      const std::span<const std::uint8_t> fragment(bytes, size);
      if (g_gx_core_enabled) {
@@ -691,7 +696,7 @@ index d94f811..4a50f4f 100644
          return;
      }
      if (!g_shadow_frontend.write_fifo(fragment) ||
-@@ -842,133 +1324,1448 @@ void shadow_transform_observer(
+@@ -842,133 +1329,1516 @@ void shadow_transform_observer(
      }
  }
  #endif
@@ -1625,6 +1630,17 @@ index d94f811..4a50f4f 100644
 +    g_pace_ns = 0;
 +    if (off || t_game == 0u || g_fast_forward.load(std::memory_order_relaxed))
 +        return;
++    // On a 60 Hz display, Fifo already presents on each refresh. Sleeping
++    // until the slowest recent frame pushes the present past that refresh,
++    // and the next one is missed: the picture steps down to 30.
++    if (SDL_Window* window = aurora::window::get_sdl_window(); window != nullptr) {
++        const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
++        const SDL_DisplayMode* mode = display != 0 ? SDL_GetCurrentDisplayMode(display) : nullptr;
++        if (mode == nullptr || mode->refresh_rate < 70.f)
++            return;
++    } else {
++        return;
++    }
 +    constexpr int kWindow = 60;
 +    static std::uint64_t latency[kWindow];
 +    static int count = 0;
@@ -1924,14 +1940,33 @@ index d94f811..4a50f4f 100644
 +// The screen's refresh period in ns: Aurora's measurement once it has one
 +// (snapped to the nearest common rate within 4%: presents are timed by the
 +// compositor, a little off the screen's own refresh), else SDL's. On a Mac,
-+// SDL's: a ProMotion screen follows the app's presents (90 to 120 Hz measured
-+// from one run to the next), and shows any rate up to its own evenly.
++// the window's own screen (a ProMotion panel stays at 60 until asked, then
++// follows the range it was given). A fixed panel faster than SDL's number
++// wins, so a 165 Hz monitor is not offered as 60.
 +double screen_period() {
 +    SDL_Window* window = aurora::window::get_sdl_window();
 +    const SDL_DisplayID display = window != nullptr ? SDL_GetDisplayForWindow(window) : 0;
 +    const SDL_DisplayMode* mode = display != 0 ? SDL_GetCurrentDisplayMode(display) : nullptr;
 +    const double reported = mode != nullptr && mode->refresh_rate > 1.f ? 1e9 / mode->refresh_rate : 0.0;
 +#ifdef __APPLE__
++    float min_hz = 0.f, max_hz = 0.f;
++    int variable = 0, follows = 0;
++    const bool have = aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows);
++    const int setting = g_setting.load();
++    if (setting == 0 && variable) {
++        const std::int64_t granted = aurora_metal_granted_period_ns();
++        if (granted > 2'000'000 && granted < 40'000'000)
++            return static_cast<double>(granted);
++        if (have && max_hz >= 1.f)
++            return 1e9 / static_cast<double>(max_hz);
++    }
++    if (setting >= 75 && have && max_hz + 1.f >= static_cast<float>(setting))
++        return 1e9 / static_cast<double>(setting);
++    if (have && max_hz >= 75.f) {
++        const double panel = 1e9 / static_cast<double>(max_hz);
++        if (reported <= 0.0 || panel < reported * 0.96)
++            return panel;
++    }
 +    if (reported > 0.0)
 +        return reported;
 +#endif
@@ -2013,6 +2048,20 @@ index d94f811..4a50f4f 100644
 +        std::fprintf(stderr, "[display] fullscreen at the desktop's mode\n");
 +        SDL_SetWindowFullscreenMode(window, nullptr);
 +    }
++#elif defined(__APPLE__)
++    float min_hz = 60.f, max_hz = 60.f;
++    int variable = 0, follows = 0;
++    aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows);
++    (void)follows;
++    if (setting == 0 && variable)
++        aurora_metal_set_frame_range(min_hz, max_hz, max_hz);
++    else if (setting > 60 && max_hz + 1.f >= static_cast<float>(setting))
++        aurora_metal_set_frame_range(static_cast<float>(setting), static_cast<float>(setting),
++                                     static_cast<float>(setting));
++    else if (variable)
++        aurora_metal_set_frame_range(60.f, 60.f, 60.f);
++    else
++        aurora_metal_set_frame_range(0.f, 0.f, 0.f);
 +#else
 +    (void)setting;
 +#endif
@@ -2062,10 +2111,27 @@ index d94f811..4a50f4f 100644
 +    // frames in between that slow it further.
 +    const double period = screen_period();
 +    const double step = period / (1e9 / 60.0);
-+    const bool want = setting != 60 && g_vsync && step > 0.1 && step < 0.8 &&
++    // 0 follows a display whose rate can change. The game clock stays at 60.
++    const bool variable = setting == 0;
++    const bool want = (variable || setting != 60) && g_vsync && step > 0.1 && step < 0.8 &&
 +                      !gxq::g_fast_forward.load(std::memory_order_relaxed);
 +    aurora_interp_set_wanted(want);
-+    aurora_set_present_spacing_ns(want ? static_cast<std::int64_t>(period) : 0);
++    // A fixed panel paces the next drawable itself. A panel that presents
++    // whenever a frame arrives, anywhere between its limits, does not: space
++    // those frames or two land back to back and the motion bunches up.
++    std::int64_t spacing = 0;
++    if (want) {
++#ifdef __APPLE__
++        float ignored_min = 0.f, ignored_max = 0.f;
++        int ignored_variable = 0, follows = 0;
++        aurora_metal_screen_refresh(&ignored_min, &ignored_max, &ignored_variable, &follows);
++        if (follows)
++            spacing = static_cast<std::int64_t>(period);
++#else
++        spacing = static_cast<std::int64_t>(period);
++#endif
++    }
++    aurora_set_present_spacing_ns(spacing);
 +    static const bool log = std::getenv("DOL_INTERP_LOG") != nullptr;
 +    static std::uint64_t log_start = 0;
 +    static unsigned frames = 0, outputs = 0, results[4] = {}, catch_ups = 0;
@@ -2148,6 +2214,8 @@ index d94f811..4a50f4f 100644
 +        .info_logging = false,
 +        .graphics_logging = false,
 +        .force_untextured = false,
++        .start_fullscreen = false,
++        .start_window_mode = -1,
 +    };
 +    if (backend_config == nullptr)
 +        backend_config = &defaults;
@@ -2158,6 +2226,11 @@ index d94f811..4a50f4f 100644
 +                                            : defaults.app_name;
 +    config.desiredBackend = BACKEND_AUTO;
 +    config.vsync = backend_config->vsync;
++    int window_mode = backend_config->start_window_mode;
++    if (window_mode < 0 || window_mode > 2)
++        window_mode = backend_config->start_fullscreen ? 2 : 0;
++    config.startFullscreen = window_mode == 2;
++    aurora::window::set_startup_window_mode(window_mode);
 +    frame_rate::g_vsync = backend_config->vsync;
 +    config.windowWidth = backend_config->window_width != 0
 +                             ? backend_config->window_width
@@ -2253,7 +2326,7 @@ index d94f811..4a50f4f 100644
                       g_trace_last_frame);
      }
      // 63/Mfin default flip: gxcore is the renderer. Opt out only with
-@@ -1039,85 +2836,369 @@ bool dol_aurora_initialize(int argc, char** argv,
+@@ -1039,85 +2909,427 @@ bool dol_aurora_initialize(int argc, char** argv,
      g_audio_low_log_push = 0;
      g_audio_sample_rate = 32000;
  
@@ -2521,6 +2594,10 @@ index d94f811..4a50f4f 100644
 +#endif
 +}
 +
++void dol_aurora_set_picture_gain(float gain) {
++    aurora::webgpu::set_picture_gain(gain);
++}
++
 +void dol_aurora_set_hdr_highlight(float gain) {
 +#if GXRUNTIME_HAS_AURORA_RECOMP
 +    aurora::gfx::glow::set_hdr_highlight(gain);
@@ -2535,6 +2612,35 @@ index d94f811..4a50f4f 100644
 +
 +void dol_aurora_set_aspect_mode(int mode) {
 +    g_aspect_mode = mode;
++    float aspect = 0.f;
++    const char* name = "the game's own";
++    if (mode == 1) {
++        aspect = 4.f / 3.f;
++        name = "4:3";
++    } else if (mode == 2) {
++        aspect = 16.f / 9.f;
++        name = "16:9";
++    } else if (mode == 4) {
++        aspect = 21.f / 9.f;
++        name = "21:9";
++    } else if (mode == 5) {
++        aspect = 32.f / 9.f;
++        name = "32:9";
++    } else if (mode == 3) {
++        name = "stretch";
++    }
++    // Apply before the first present. The present loop sets the same aspect
++    // again once gxcore is drawing; doing it here sizes the framebuffer for
++    // the launcher and the first frames. The window is not resized.
++    if (aspect > 0.f) {
++        g_display_aspect = aspect;
++        aurora_set_display_aspect(aspect, false);
++#if GXRUNTIME_HAS_AURORA_RECOMP
++        const float wide = (mode == 4 || mode == 5) ? (16.f / 9.f) / aspect : 1.f;
++        aurora::gfx::gxcore::set_wide_scale(wide);
++#endif
++    }
++    std::fprintf(stderr, "[display] aspect %s\n", name);
 +}
 +
 +// Photo mode's aspect (width / height), over the display aspect mode while set.
@@ -2568,6 +2674,14 @@ index d94f811..4a50f4f 100644
 +    aurora::window::set_fullscreen(fullscreen);
 +}
 +
++void dol_aurora_set_window_mode(int mode, int logical_w, int logical_h) {
++    aurora::window::set_window_mode(mode, logical_w, logical_h);
++}
++
++void dol_aurora_get_windowed_size(int* width, int* height) {
++    aurora::window::get_windowed_size(width, height);
++}
++
 +void dol_aurora_set_fast_forward(bool on) {
 +    gxq::g_fast_forward.store(on, std::memory_order_relaxed);
 +}
@@ -2575,13 +2689,23 @@ index d94f811..4a50f4f 100644
 +void dol_aurora_set_frame_rate(int hz) {
 +    frame_rate::g_setting = hz;
 +}
++
++extern "C" unsigned long long dol_aurora_present_count(void) { return g_present_count; }
++
++int dol_aurora_screen_refresh(void) {
++    return static_cast<int>(std::lround(1e9 / frame_rate::screen_period()));
++}
++
++void dol_aurora_measure_screen(void) {
++    frame_rate::g_probe = true;
++}
  
 -    poll_events();
 -    g_frame_open = !g_should_quit && aurora_begin_frame();
 -    install_platform_ops();
 -    return true;
-+int dol_aurora_screen_refresh(void) {
-+    return static_cast<int>(std::lround(1e9 / frame_rate::screen_period()));
++bool dol_aurora_frames_between(void) {
++    return frame_rate::g_active;
  }
  
 -// C2: route nonzero gxcore GapCounters into the structured report. Mirrors
@@ -2589,37 +2713,7 @@ index d94f811..4a50f4f 100644
 -// U1/U2 counters the replay table historically omitted). Counter value IS the
 -// fire-count — gap_report_add adds that many occurrences in one call.
 -static void flush_gxcore_gap_counters() {
-+void dol_aurora_measure_screen(void) {
-+    frame_rate::g_probe = true;
-+}
-+
-+bool dol_aurora_frames_between(void) {
-+    return frame_rate::g_active;
-+}
-+
-+int dol_aurora_frame_rate_choices(int* out, int max) {
-+    std::vector<int> rates{60};
-+    for (const int hz : frame_rate::display_rates())
-+        if (std::find(rates.begin(), rates.end(), hz) == rates.end())
-+            rates.push_back(hz);
-+    if (const int screen = dol_aurora_screen_refresh();
-+        screen >= 75 && std::find(rates.begin(), rates.end(), screen) == rates.end())
-+        rates.push_back(screen);
-+    std::sort(rates.begin(), rates.end());
-+    const int count = std::min(static_cast<int>(rates.size()), max);
-+    for (int i = 0; i < count; ++i)
-+        out[i] = rates[i];
-+    return count;
-+}
-+
-+void dol_aurora_set_audio_buffer_ms(int ms) {
-+    g_audio_prebuffer_ms = std::clamp(ms, 20, 500);
-+    if (g_audio_max_queue_ms < g_audio_prebuffer_ms + 100)
-+        g_audio_max_queue_ms = g_audio_prebuffer_ms + 100;
-+}
-+
-+void dol_aurora_set_guest_mem1(void* ram, uint32_t size) {
- #if GXRUNTIME_HAS_AURORA_RECOMP
+-#if GXRUNTIME_HAS_AURORA_RECOMP
 -    if (!g_gx_core_enabled)
 -        return;
 -    const gxruntime::gxcore::GapCounters& c = g_core_sink.counters();
@@ -2658,20 +2752,56 @@ index d94f811..4a50f4f 100644
 -    if (g_core_rejected != 0)
 -        gap_report_add("gxcore", "submit_rejected", "", 0,
 -                       "draw rejected by the gxcore consumer", g_core_rejected);
-+    g_mem1 = static_cast<std::uint8_t*>(ram);
-+    g_mem1_size = ram != nullptr ? size : 0u;
-+    install_frontend_mem1();
++bool dol_aurora_variable_refresh(void) {
++#ifdef __APPLE__
++    float min_hz = 0.f, max_hz = 0.f;
++    int variable = 0, follows = 0;
++    return aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows) && variable != 0;
  #else
 -    (void)0;
-+    (void)ram;
-+    (void)size;
++    return false;
  #endif
  }
  
 -void dol_aurora_flush_gap_report(void) {
 -    flush_gxcore_gap_counters();
--}
--
++int dol_aurora_frame_rate_choices(int* out, int max) {
++    std::vector<int> rates{60};
++    for (const int hz : frame_rate::display_rates())
++        if (std::find(rates.begin(), rates.end(), hz) == rates.end())
++            rates.push_back(hz);
++    if (const int screen = dol_aurora_screen_refresh();
++        screen >= 75 && std::find(rates.begin(), rates.end(), screen) == rates.end())
++        rates.push_back(screen);
++    std::sort(rates.begin(), rates.end());
++    // After 60, not sorted in with the numbers: 0 means "follow the display".
++    if (dol_aurora_variable_refresh()) {
++        const auto at = std::find(rates.begin(), rates.end(), 60);
++        rates.insert(at == rates.end() ? rates.begin() : at + 1, 0);
++    }
++    const int count = std::min(static_cast<int>(rates.size()), max);
++    for (int i = 0; i < count; ++i)
++        out[i] = rates[i];
++    return count;
++}
++
++void dol_aurora_set_audio_buffer_ms(int ms) {
++    g_audio_prebuffer_ms = std::clamp(ms, 20, 500);
++    if (g_audio_max_queue_ms < g_audio_prebuffer_ms + 100)
++        g_audio_max_queue_ms = g_audio_prebuffer_ms + 100;
++}
++
++void dol_aurora_set_guest_mem1(void* ram, uint32_t size) {
++#if GXRUNTIME_HAS_AURORA_RECOMP
++    g_mem1 = static_cast<std::uint8_t*>(ram);
++    g_mem1_size = ram != nullptr ? size : 0u;
++    install_frontend_mem1();
++#else
++    (void)ram;
++    (void)size;
++#endif
+ }
+ 
  void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user) {
      g_efb_frame_fill = fn;
      g_efb_frame_fill_user = user;
@@ -2691,7 +2821,7 @@ index d94f811..4a50f4f 100644
          aurora::gfx::efb_readback::set_continuous(true);
          aurora_request_framebuffer_readback();
      }
-@@ -1169,8 +3250,11 @@ void aurora_backend_present(void) {
+@@ -1169,8 +3381,11 @@ void aurora_backend_present(void) {
      // gxcore accumulates the frame's draws as their spans complete; the final
      // pending draw is only planned at the frame boundary. Submit it into the
      // still-open Aurora frame before end_frame flushes the command list.
@@ -2704,7 +2834,7 @@ index d94f811..4a50f4f 100644
      // TEMP DIAG: per-frame gxcore gap-counter deltas so a live
      // goal celebration reveals which skip reason dominates (missing_vcd /
      // "projection never captured" vertex_decode_failures / cull_all_draws vs.
-@@ -1197,12 +3281,21 @@ void aurora_backend_present(void) {
+@@ -1197,12 +3412,21 @@ void aurora_backend_present(void) {
      }
  #endif
      if (g_frame_open) {
@@ -2728,7 +2858,7 @@ index d94f811..4a50f4f 100644
          const std::uint8_t* rgba = nullptr;
          std::uint32_t w = 0;
          std::uint32_t h = 0;
-@@ -1212,6 +3305,128 @@ void aurora_backend_present(void) {
+@@ -1212,6 +3436,131 @@ void aurora_backend_present(void) {
          }
      }
      ++g_present_count;
@@ -2769,7 +2899,10 @@ index d94f811..4a50f4f 100644
 +                                   : want == 2 ? 21.f / 9.f
 +                                   : want > 0  ? 16.f / 9.f
 +                                               : 4.f / 3.f;
-+                aurora_set_display_aspect(g_display_aspect, true);
++                // Letterbox inside the window. Resizing the frame to this aspect
++                // replaces the saved window size and, on a borderless frame,
++                // makes it wider than the panel.
++                aurora_set_display_aspect(g_display_aspect, false);
 +            }
 +        } else {
 +            if (mode == -2 || mode == 3) {
@@ -2786,7 +2919,7 @@ index d94f811..4a50f4f 100644
 +                    std::fprintf(stderr, "[aspect] game projects at %s: showing %s\n",
 +                                 mode > 0 ? "16:9" : "4:3", mode > 0 ? "16:9" : "4:3");
 +                    g_display_aspect = mode > 0 ? 16.f / 9.f : 4.f / 3.f;
-+                    aurora_set_display_aspect(g_display_aspect, true);
++                    aurora_set_display_aspect(g_display_aspect, false);
 +                }
 +            } else if (vote == mode) {
 +                streak = 0;
@@ -2857,7 +2990,7 @@ index d94f811..4a50f4f 100644
      if (g_frame_pacing_log &&
          (g_present_count <= 10 || (g_present_count % 60) == 0)) {
          const AuroraStats* stats = aurora_get_stats();
-@@ -1432,6 +3647,7 @@ void aurora_backend_present(void) {
+@@ -1432,6 +3781,7 @@ void aurora_backend_present(void) {
      const unsigned long long present_fifo = g_fifo_bytes;
      g_fifo_bytes = 0;
      poll_events();
@@ -2865,7 +2998,21 @@ index d94f811..4a50f4f 100644
      if (!g_should_quit) {
          g_frame_open = aurora_begin_frame();
  #if GXRUNTIME_HAS_AURORA_RECOMP
-@@ -1482,7 +3698,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
+@@ -1447,6 +3797,13 @@ void aurora_backend_present(void) {
+     if (g_graphics_log && present_fifo > 50000ull)
+         std::fprintf(stderr, "[gfx] LARGE present=%llu fifo_this_interval=%llu\n",
+                      g_present_count, present_fifo);
++    // The first present commits the buffer that gives the window its size.
++    // The minimum has to come after that, or Hyprland opens the window at it.
++    static bool s_min_locked = false;
++    if (!s_min_locked && g_present_count > 0) {
++        s_min_locked = true;
++        aurora::window::lock_minimum_size();
++    }
+ }
+ 
+ void aurora_backend_mark_gx_begin(void) {
+@@ -1482,7 +3839,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
          return;
      g_fifo_bytes += size;
  #if GXRUNTIME_HAS_AURORA_RECOMP
@@ -2880,7 +3027,7 @@ index d94f811..4a50f4f 100644
      // Record AFTER the shadow write so MEM_UPDATEs its resolves emitted
      // precede this GX_WRITE in the trace (replay reads them first), and
      // BEFORE the live-Aurora forwarding below so the pristine value is
-@@ -1673,6 +3895,7 @@ void aurora_backend_set_guest_address_resolver(
+@@ -1673,6 +4036,7 @@ void aurora_backend_set_guest_address_resolver(
              &frontend_resolver, frontend_guest_address_resolver_bridge,
              nullptr);
          g_shadow_frontend.reset(&frontend_resolver);
@@ -2888,7 +3035,7 @@ index d94f811..4a50f4f 100644
          g_shadow_frontend.set_packet_drain_enabled(g_shadow_frontend_enabled);
          g_shadow_packet_sink.reset();
          // Resolve packet guest addresses to host bytes through the frontend's
-@@ -1737,6 +3960,7 @@ void aurora_backend_set_xfb_black(bool black) {
+@@ -1737,6 +4101,7 @@ void aurora_backend_set_xfb_black(bool black) {
  }
  
  bool aurora_backend_pad_init(void) {
@@ -2896,7 +3043,7 @@ index d94f811..4a50f4f 100644
      if (PADInit() == FALSE)
          return false;
  
-@@ -1780,6 +4004,7 @@ bool aurora_backend_pad_init(void) {
+@@ -1780,6 +4145,7 @@ bool aurora_backend_pad_init(void) {
  }
  
  u32 aurora_backend_pad_read(DolPadState state[4]) {
@@ -2904,7 +3051,7 @@ index d94f811..4a50f4f 100644
      PADStatus status[4]{};
      const u32 motor_mask = PADRead(status);
      for (u32 i = 0; i < 4; i++) {
-@@ -1796,22 +4021,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
+@@ -1796,22 +4162,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
              .error = status[i].err,
          };
      }
@@ -2946,7 +3093,7 @@ index d94f811..4a50f4f 100644
      PADSetSpec(spec);
  }
  
-@@ -1841,13 +4085,16 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1841,13 +4226,16 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
          return;
      const int bytes_per_second =
          static_cast<int>(g_audio_sample_rate) * 2 * static_cast<int>(sizeof(s16));
@@ -2965,7 +3112,7 @@ index d94f811..4a50f4f 100644
      while (queued > max_queued_bytes && waited_ms < 20u) {
          g_audio_throttle_count++;
          if (g_audio_queue_log &&
-@@ -1860,11 +4107,51 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1860,11 +4248,51 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                           max_queued_bytes);
          SDL_Delay(1);
          waited_ms++;
@@ -3017,7 +3164,7 @@ index d94f811..4a50f4f 100644
      if (g_audio_queue_log &&
          (g_audio_push_count <= 16 || (g_audio_push_count % 4000) == 0 ||
           (low_queue && g_audio_push_count - g_audio_low_log_push >= 4000))) {
-@@ -1876,6 +4163,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1876,6 +4304,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                       g_audio_push_count, queued, queued + bytes,
                       g_audio_playing ? 1u : 0u, g_audio_throttle_count);
      }
@@ -3039,7 +3186,7 @@ index d94f811..4a50f4f 100644
      if (!SDL_PutAudioStreamData(g_audio_stream, samples, bytes))
          std::fprintf(stderr, "[audio] failed to queue samples: %s\n", SDL_GetError());
      else if (!g_audio_playing && queued + bytes >= prebuffer_bytes) {
-@@ -1886,10 +4188,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1886,10 +4329,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
      }
  }
  
@@ -3495,7 +3642,7 @@ index d94f811..4a50f4f 100644
      const DolPlatformOps ops = {
          .should_quit = aurora_backend_should_quit,
          .present = aurora_backend_present,
-@@ -1918,6 +4665,7 @@ void install_platform_ops() {
+@@ -1918,6 +4806,7 @@ void install_platform_ops() {
          .audio_set_sample_rate = aurora_backend_audio_set_sample_rate,
          .audio_push = aurora_backend_audio_push,
      };
@@ -3503,6 +3650,29 @@ index d94f811..4a50f4f 100644
      dol_platform_install(&ops);
  }
  } // namespace
+diff --git a/graphics/aurora/cmake/aurora_core.cmake b/graphics/aurora/cmake/aurora_core.cmake
+index c4b4bf2..721ca11 100644
+--- a/graphics/aurora/cmake/aurora_core.cmake
++++ b/graphics/aurora/cmake/aurora_core.cmake
+@@ -73,9 +73,15 @@ if (AURORA_ENABLE_GX)
+     endif ()
+     if (DAWN_ENABLE_METAL)
+         target_compile_definitions(aurora_core PRIVATE DAWN_ENABLE_BACKEND_METAL)
+-        target_sources(aurora_core PRIVATE lib/dawn/MetalBinding.mm)
+-        set_source_files_properties(lib/dawn/MetalBinding.mm PROPERTIES COMPILE_FLAGS -fobjc-arc)
+-        target_link_options(aurora_core PUBLIC "LINKER:-weak_framework,Metal")
++        target_sources(aurora_core PRIVATE lib/dawn/MetalBinding.mm lib/dawn/MetalFXUpscale.mm)
++        set_source_files_properties(lib/dawn/MetalBinding.mm lib/dawn/MetalFXUpscale.mm PROPERTIES COMPILE_FLAGS -fobjc-arc)
++        if (CMAKE_SYSTEM_NAME STREQUAL "tvOS" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
++            # IOSurface headers and AppKit are not in the tvOS/iOS SDKs; UIKit
++            # owns the window and the Metal layer there.
++            target_link_options(aurora_core PUBLIC "LINKER:-weak_framework,Metal" "LINKER:-weak_framework,MetalFX" "LINKER:-framework,CoreVideo" "LINKER:-framework,QuartzCore" "LINKER:-framework,UIKit")
++        else ()
++            target_link_options(aurora_core PUBLIC "LINKER:-weak_framework,Metal" "LINKER:-weak_framework,MetalFX" "LINKER:-framework,IOSurface" "LINKER:-framework,CoreVideo" "LINKER:-framework,QuartzCore" "LINKER:-framework,AppKit")
++        endif ()
+     endif ()
+     if (DAWN_ENABLE_D3D11)
+         target_compile_definitions(aurora_core PRIVATE DAWN_ENABLE_BACKEND_D3D11)
 diff --git a/graphics/aurora/cmake/aurora_gx.cmake b/graphics/aurora/cmake/aurora_gx.cmake
 index 349237d..1e02077 100644
 --- a/graphics/aurora/cmake/aurora_gx.cmake
@@ -3534,10 +3704,10 @@ index b86b214..f6b70de 100644
  AuroraBackend aurora_get_backend();
  const AuroraBackend* aurora_get_available_backends(size_t* count);
 diff --git a/graphics/aurora/include/aurora/gfx.h b/graphics/aurora/include/aurora/gfx.h
-index a13ce39..9872748 100644
+index a13ce39..b6c4b86 100644
 --- a/graphics/aurora/include/aurora/gfx.h
 +++ b/graphics/aurora/include/aurora/gfx.h
-@@ -29,10 +29,74 @@ typedef struct {
+@@ -29,10 +29,86 @@ typedef struct {
  } AuroraStats;
  
  const AuroraStats* aurora_get_stats();
@@ -3579,6 +3749,18 @@ index a13ce39..9872748 100644
 +void aurora_get_interp_stats(AuroraInterpStats* out);
 +
 +/*
++ * Mac refresh (no-ops where there is no Metal layer). min_hz/max_hz are the
++ * window's screen. variable is 1 when those differ. follows_app is 1 when the
++ * panel can show a frame at any moment between them, so the presenter has to
++ * space frames itself. granted_period_ns is the display link's latest frame,
++ * or 0 until it has fired. set_frame_range asks the window for that range;
++ * 0,0,0 puts back the system default (a windowed Mac stays at 60).
++ */
++bool aurora_metal_screen_refresh(float* min_hz, float* max_hz, int* variable, int* follows_app);
++int64_t aurora_metal_granted_period_ns(void);
++void aurora_metal_set_frame_range(float min_hz, float max_hz, float preferred_hz);
++
++/*
 + * Photo mode (GXRuntime recomp patch). aurora_photo_begin: hold the next
 + * frame the game draws (aurora_photo_ready once it is held); every frame drawn
 + * while paused then shows it again from a free camera (aurora_photo_set_view:
@@ -3612,8 +3794,21 @@ index a13ce39..9872748 100644
  /*
   * EFB readback (GXRuntime recomp patch): arm a one-shot copy of the next
   * submitted frame's present source; take returns tightly packed RGBA8 rows
+diff --git a/graphics/aurora/include/aurora/imgui.h b/graphics/aurora/include/aurora/imgui.h
+index 77eba9a..143afd0 100644
+--- a/graphics/aurora/include/aurora/imgui.h
++++ b/graphics/aurora/include/aurora/imgui.h
+@@ -12,6 +12,8 @@ extern "C" {
+ #endif
+ 
+ ImTextureID aurora_imgui_add_texture(uint32_t width, uint32_t height, const void* rgba8);
++// Replace the pixels of a texture added above. False if it is not one of them.
++bool aurora_imgui_update_texture(ImTextureID texture, const void* rgba8);
+ 
+ #ifdef __cplusplus
+ }
 diff --git a/graphics/aurora/lib/aurora.cpp b/graphics/aurora/lib/aurora.cpp
-index b09ef4d..9911cb4 100644
+index b09ef4d..76d611b 100644
 --- a/graphics/aurora/lib/aurora.cpp
 +++ b/graphics/aurora/lib/aurora.cpp
 @@ -1,6 +1,17 @@
@@ -3634,7 +3829,17 @@ index b09ef4d..9911cb4 100644
  #include "gfx/common.hpp"
  #include "gfx/render_worker.hpp"
  #include "gfx/texture.hpp"
-@@ -22,6 +33,7 @@
+@@ -10,6 +21,9 @@
+ #include "dolphin/vi/vi_internal.hpp"
+ #include "webgpu/gpu.hpp"
+ #include "webgpu/gpu_prof.hpp"
++#ifdef DAWN_ENABLE_BACKEND_METAL
++#include "dawn/MetalFXUpscale.hpp"
++#endif
+ #include <webgpu/webgpu_cpp.h>
+ #endif
+ 
+@@ -22,6 +36,7 @@
  #include "window.hpp"
  
  #include <SDL3/SDL_filesystem.h>
@@ -3642,7 +3847,7 @@ index b09ef4d..9911cb4 100644
  #include <magic_enum.hpp>
  
  #include "system_info.hpp"
-@@ -41,6 +53,301 @@ using webgpu::g_device;
+@@ -41,6 +56,301 @@ using webgpu::g_device;
  using webgpu::g_queue;
  using webgpu::g_surface;
  
@@ -3944,7 +4149,7 @@ index b09ef4d..9911cb4 100644
  uint32_t clamp_scissor_coord(double value, uint32_t maximum) noexcept {
    if (!std::isfinite(value)) {
      return 0;
-@@ -106,7 +413,14 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
+@@ -106,7 +416,14 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
    } else {
      g_config.userPath = strdup(g_config.userPath);
    }
@@ -3960,7 +4165,7 @@ index b09ef4d..9911cb4 100644
      g_config.cachePath = SDL_GetPrefPath(nullptr, g_config.appName);
    } else {
      g_config.cachePath = strdup(g_config.cachePath);
-@@ -248,6 +562,33 @@ bool begin_frame() noexcept {
+@@ -248,6 +565,33 @@ bool begin_frame() noexcept {
    return true;
  }
  
@@ -3994,7 +4199,7 @@ index b09ef4d..9911cb4 100644
  void end_frame() noexcept {
    ZoneScoped;
  #ifdef AURORA_ENABLE_GX
-@@ -257,10 +598,43 @@ void end_frame() noexcept {
+@@ -257,10 +601,43 @@ void end_frame() noexcept {
  
    // E7 present-from-XFB: VI current → GPU Virtual-XFB, else YUYV-from-RAM
    // decode, else EFB-direct (Strikers when no RAM XFB / match fails).
@@ -4040,7 +4245,7 @@ index b09ef4d..9911cb4 100644
    const uint32_t contentW =
        xfbTex && *xfbTex ? (*xfbTex)->size.width : efbSource.size.width;
    const uint32_t contentH =
-@@ -269,11 +643,21 @@ void end_frame() noexcept {
+@@ -269,11 +646,21 @@ void end_frame() noexcept {
        webgpu::g_graphicsConfig.surfaceConfiguration.width,
        webgpu::g_graphicsConfig.surfaceConfiguration.height, contentW, contentH);
  
@@ -4063,7 +4268,7 @@ index b09ef4d..9911cb4 100644
      rmlBindGroup = std::move(rmlFrame.bindGroup);
      rmlOverlay = rmlFrame.overlay;
    }
-@@ -282,28 +666,37 @@ void end_frame() noexcept {
+@@ -282,31 +669,44 @@ void end_frame() noexcept {
    // Capture XFB handle by value for the worker lambda (shared_ptr).
    gfx::TextureHandle xfbHandle = (xfbTex && *xfbTex) ? *xfbTex : nullptr;
  
@@ -4112,11 +4317,18 @@ index b09ef4d..9911cb4 100644
 +      return out;
 +    };
 +    // The picture (and the debug overlay) into the surface's texture.
-+    const auto encode_present = [&](wgpu::CommandEncoder& enc, const wgpu::TextureView& currentView) {
++    const auto encode_present = [&](wgpu::CommandEncoder& enc, const wgpu::TextureView& currentView,
++                                    const webgpu::TextureWithSampler* upscaled) {
        wgpu::BindGroup presentBindGroup;
        if (rmlBindGroup && !rmlOverlay) {
          presentBindGroup = rmlBindGroup;
-@@ -318,7 +711,7 @@ void end_frame() noexcept {
++      } else if (upscaled != nullptr && upscaled->texture) {
++        // The picture is already the viewport's size (MetalFX). Draw it 1:1.
++        presentBindGroup = webgpu::create_copy_bind_group(*upscaled);
+       } else if (xfbHandle) {
+         // E7: present Virtual XFB GPU texture directly (no EFB resample).
+         webgpu::TextureWithSampler xfbSrc{
+@@ -318,7 +718,7 @@ void end_frame() noexcept {
          };
          presentBindGroup = webgpu::create_copy_bind_group(xfbSrc);
        } else {
@@ -4125,7 +4337,7 @@ index b09ef4d..9911cb4 100644
          presentBindGroup = webgpu::create_copy_bind_group(resampledSource);
        }
        {
-@@ -333,20 +726,33 @@ void end_frame() noexcept {
+@@ -333,20 +733,37 @@ void end_frame() noexcept {
              .label = xfbHandle ? "XFB present render pass" : "EFB copy render pass",
              .colorAttachmentCount = attachments.size(),
              .colorAttachments = attachments.data(),
@@ -4151,8 +4363,12 @@ index b09ef4d..9911cb4 100644
 +                               webgpu::g_graphicsConfig.surfaceConfiguration.height);
 +          if (!webgpu::g_hdrActive ||
 +              !gfx::glow::present_hdr(pass, presentBindGroup, !(rmlBindGroup && !rmlOverlay))) {
-+            pass.SetPipeline(webgpu::g_CopyPipeline);
-+            pass.SetBindGroup(0, presentBindGroup, 0, nullptr);
++            // The game picture takes the brightness. A full-page menu does not.
++            const bool gamePicture = !(rmlBindGroup && !rmlOverlay);
++            if (!webgpu::bind_picture_pipeline(pass, presentBindGroup, gamePicture)) {
++              pass.SetPipeline(webgpu::g_CopyPipeline);
++              pass.SetBindGroup(0, presentBindGroup, 0, nullptr);
++            }
 +            pass.Draw(3);
 +          }
 +        }
@@ -4170,7 +4386,7 @@ index b09ef4d..9911cb4 100644
          }
          pass.End();
        }
-@@ -362,67 +768,227 @@ void end_frame() noexcept {
+@@ -362,67 +779,266 @@ void end_frame() noexcept {
              .label = "ImGui render pass",
              .colorAttachmentCount = attachments.size(),
              .colorAttachments = attachments.data(),
@@ -4229,6 +4445,7 @@ index b09ef4d..9911cb4 100644
 +        }
        }
 -    } else {
+-      Log.info("Skipping present; window not presentable");
 +    };
 +    const auto present_surface = [] {
 +      wgpu::ConvertibleStatus status = wgpu::Status::Error;
@@ -4244,14 +4461,35 @@ index b09ef4d..9911cb4 100644
 +    Acquired current;
 +    if (info.present) {
 +      current = acquire();
-+    }
-+    const bool canPresent = current.texture && current.view;
-+    if (canPresent) {
-+      encode_present(encoder, current.view);
-+    } else if (info.present) {
-       Log.info("Skipping present; window not presentable");
      }
 -    webgpu::gpu_prof::frame_end(encoder);
++    const bool canPresent = current.texture && current.view;
+     const wgpu::CommandBufferDescriptor cmdBufDescriptor{.label = "Redraw command buffer"};
+-    const auto buffer = encoder.Finish(&cmdBufDescriptor);
++    webgpu::TextureWithSampler upscaled{};
++    bool metalfx = false;
++#ifdef DAWN_ENABLE_BACKEND_METAL
++    // Enlarge the game's picture with MetalFX before the present samples it.
++    // The launcher page is already the window's size, so it is left alone.
++    const bool menuPage = static_cast<bool>(rmlBindGroup) && !rmlOverlay;
++    if (canPresent && !menuPage && !viBlack) {
++      webgpu::TextureWithSampler game = xfbHandle
++                                            ? webgpu::TextureWithSampler{
++                                                  .texture = xfbHandle->texture,
++                                                  .view = xfbHandle->sampleTextureView,
++                                                  .size = xfbHandle->size,
++                                                  .format = xfbHandle->format,
++                                                  .sampler = webgpu::present_source().sampler,
++                                              }
++                                            : webgpu::present_source();
++      const uint32_t outW = static_cast<uint32_t>(viewport.width);
++      const uint32_t outH = static_cast<uint32_t>(viewport.height);
++      metalfx = webgpu::metalfx_prepare(encoder, game, outW, outH);
++    }
++#endif
++    if (!canPresent && info.present) {
++      Log.info("Skipping present; window not presentable");
++    }
 +    // Each display copy this frame, read back for the XFB in guest RAM (the
 +    // game's own frame only: one in between is never read back).
 +    std::vector<xfb_ram::Slot*> xfbRamSlots;
@@ -4271,18 +4509,37 @@ index b09ef4d..9911cb4 100644
 +          xfbRamSlots.push_back(slot);
 +      }
 +    }
++    wgpu::CommandEncoder presentEncoder;
++    wgpu::CommandEncoder* drawEncoder = &encoder;
++    if (metalfx) {
++      if (info.real)
++        webgpu::gpu_prof::frame_end(encoder);
++      const auto prepared = encoder.Finish(&cmdBufDescriptor);
++      g_queue.Submit(1, &prepared);
++#ifdef DAWN_ENABLE_BACKEND_METAL
++      upscaled = webgpu::metalfx_apply();
++#endif
++      static constexpr wgpu::CommandEncoderDescriptor kPresentEncoder{.label = "MetalFX present encoder"};
++      presentEncoder = g_device.CreateCommandEncoder(&kPresentEncoder);
++      drawEncoder = &presentEncoder;
++    }
++    if (canPresent)
++      encode_present(*drawEncoder, current.view, upscaled.texture ? &upscaled : nullptr);
 +    frame_dump::Slot* dumpSlot = canPresent && frame_dump::dir() != nullptr
-+                                     ? frame_dump::copy(encoder, current.texture)
++                                     ? frame_dump::copy(*drawEncoder, current.texture)
 +                                     : nullptr;
-+    if (info.real)
-+      webgpu::gpu_prof::frame_end(encoder);
-     const wgpu::CommandBufferDescriptor cmdBufDescriptor{.label = "Redraw command buffer"};
-     const auto buffer = encoder.Finish(&cmdBufDescriptor);
++    if (info.real && !metalfx)
++      webgpu::gpu_prof::frame_end(*drawEncoder);
++    const auto buffer = drawEncoder->Finish(&cmdBufDescriptor);
      {
        ZoneScopedN("Queue Submit");
        g_queue.Submit(1, &buffer);
      }
 -    webgpu::gpu_prof::after_submit();
++#ifdef DAWN_ENABLE_BACKEND_METAL
++    if (metalfx)
++      webgpu::metalfx_release();
++#endif
 +    frame_dump::map(dumpSlot);
 +    for (xfb_ram::Slot* slot : xfbRamSlots)
 +      xfb_ram::map(slot);
@@ -4352,7 +4609,7 @@ index b09ef4d..9911cb4 100644
 +            break;
 +          static constexpr wgpu::CommandEncoderDescriptor ProbeDescriptor{.label = "Refresh probe encoder"};
 +          auto probe = g_device.CreateCommandEncoder(&ProbeDescriptor);
-+          encode_present(probe, again.view);
++          encode_present(probe, again.view, nullptr);
 +          const auto probeBuffer = probe.Finish(&cmdBufDescriptor);
 +          g_queue.Submit(1, &probeBuffer);
 +          if (!present_surface())
@@ -4419,7 +4676,7 @@ index b09ef4d..9911cb4 100644
      gfx::after_submit();
  
      TracyPlotConfig("aurora: lastVertSize", tracy::PlotFormatType::Memory, false, true, 0);
-@@ -440,7 +1006,7 @@ void end_frame() noexcept {
+@@ -440,7 +1056,7 @@ void end_frame() noexcept {
      TracyPlot("aurora: lastIndexSize", static_cast<int64_t>(gfx::g_stats.lastIndexSize));
      TracyPlot("aurora: lastStorageSize", static_cast<int64_t>(gfx::g_stats.lastStorageSize));
      TracyPlot("aurora: lastTextureUploadSize", static_cast<int64_t>(gfx::g_stats.lastTextureUploadSize));
@@ -4428,7 +4685,7 @@ index b09ef4d..9911cb4 100644
  
  #endif
  }
-@@ -475,6 +1041,67 @@ void aurora_set_resampler(AuroraSampler sampler) {
+@@ -475,6 +1091,67 @@ void aurora_set_resampler(AuroraSampler sampler) {
    (void)sampler;
  #endif
  }
@@ -4621,15 +4878,25 @@ index ac49d5c..cc85f1a 100644
 +
  } // namespace aurora::webgpu::utils
 diff --git a/graphics/aurora/lib/dawn/MetalBinding.mm b/graphics/aurora/lib/dawn/MetalBinding.mm
-index 421bd9e..69b25fd 100644
+index 421bd9e..87b4923 100644
 --- a/graphics/aurora/lib/dawn/MetalBinding.mm
 +++ b/graphics/aurora/lib/dawn/MetalBinding.mm
-@@ -1,13 +1,36 @@
+@@ -1,13 +1,228 @@
  #include "BackendBinding.hpp"
  
  #import <Foundation/Foundation.h>
 +#import <QuartzCore/CAMetalLayer.h>
++#import <QuartzCore/CADisplayLink.h>
++#import <QuartzCore/CAFrameRateRange.h>
  #include <SDL3/SDL_metal.h>
++#include <SDL3/SDL_properties.h>
++#include <SDL3/SDL_video.h>
++
++#include "../window.hpp"
++
++#include <atomic>
++#include <cstdio>
++#include <math.h>
  
  namespace aurora::webgpu::utils {
 +static CAMetalLayer* g_layer = nil;
@@ -4643,6 +4910,12 @@ index 421bd9e..69b25fd 100644
  }
 +
 +bool SetSurfaceExtendedRange(bool on) {
++#if TARGET_OS_TV
++  // A CAMetalLayer on tvOS does not take EDR content: the Apple TV's HDR
++  // output is set up by the display layer, not by this property. Off for now.
++  (void)on;
++  return false;
++#else
 +  CAMetalLayer* layer = g_layer;
 +  if (layer == nil)
 +    return false;
@@ -4657,10 +4930,186 @@ index 421bd9e..69b25fd 100644
 +  else
 +    dispatch_sync(dispatch_get_main_queue(), apply);
 +  return true;
++#endif
 +}
 +
 +bool DisplayShowsHDR(SDL_Window*) { return true; }  // EDR: SDR white stays 1.0, any display
  } // namespace aurora::webgpu::utils
++
++#if TARGET_OS_TV
++// tvOS: one screen, presented at 60, and no frame-range request to make. The
++// Apple TV switches its own rate for 24p content; the game's clock stays 60.
++extern "C" bool aurora_metal_screen_refresh(float* min_hz, float* max_hz, int* variable, int* follows_app) {
++  if (min_hz != nullptr)
++    *min_hz = 60.f;
++  if (max_hz != nullptr)
++    *max_hz = 60.f;
++  if (variable != nullptr)
++    *variable = 0;
++  if (follows_app != nullptr)
++    *follows_app = 0;
++  return true;
++}
++
++extern "C" int64_t aurora_metal_granted_period_ns(void) { return 0; }
++
++extern "C" void aurora_metal_set_frame_range(float, float, float) {}
++
++#else
++// The window's display link, not the Metal layer's. CAMetalDisplayLink would
++// take the drawables Dawn presents. This one only tells the window which
++// rates it may run at, and reports the rate the system actually granted.
++// A windowed Mac stays at 60 until something asks, including a ProMotion
++// panel that can do more.
++@interface AuroraDisplayTick : NSObject
++@property(nonatomic, strong) CADisplayLink* link;
++- (void)tick:(CADisplayLink*)link;
++@end
++
++static std::atomic<float> g_minHz{60.f};
++static std::atomic<float> g_maxHz{60.f};
++static std::atomic<int> g_variable{0};
++static std::atomic<int> g_followsApp{0};
++static std::atomic<int64_t> g_periodNs{0};
++static AuroraDisplayTick* g_tick = nil;
++static int g_loggedMin = -1;
++static int g_loggedMax = -1;
++static int g_loggedPreferred = -1;
++
++static NSWindow* HostWindow(void) {
++  SDL_Window* window = aurora::window::get_sdl_window();
++  if (window == nullptr)
++    return nil;
++  return (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(window),
++                                                    SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
++}
++
++static void CaptureScreen(NSScreen* screen) {
++  if (screen == nil || screen.maximumFramesPerSecond < 1)
++    return;
++  const double shortest = screen.minimumRefreshInterval;
++  const double longest = screen.maximumRefreshInterval;
++  float maxHz = static_cast<float>(screen.maximumFramesPerSecond);
++  float minHz = longest > 0.0001 ? static_cast<float>(1.0 / longest) : maxHz;
++  if (shortest > 0.0001) {
++    const float fromShort = static_cast<float>(1.0 / shortest);
++    if (fromShort > maxHz + 0.5f)
++      maxHz = fromShort;
++  }
++  if (minHz > maxHz)
++    minHz = maxHz;
++  const bool variable = (maxHz - minHz) >= 1.5f;
++  // Granularity 0: the panel can present at any moment between its limits
++  // (NSScreen.h). A fixed mode reports the refresh interval itself.
++  const bool follows = variable && screen.displayUpdateGranularity < 0.001;
++  const int imin = static_cast<int>(lroundf(minHz));
++  const int imax = static_cast<int>(lroundf(maxHz));
++  static int loggedMin = -1;
++  static int loggedMax = -1;
++  if (imin != loggedMin || imax != loggedMax) {
++    loggedMin = imin;
++    loggedMax = imax;
++    std::fprintf(stderr, "[display] screen %d-%d Hz%s\n", imin, imax, variable ? ", variable" : "");
++  }
++  g_minHz.store(minHz, std::memory_order_relaxed);
++  g_maxHz.store(maxHz, std::memory_order_relaxed);
++  g_variable.store(variable ? 1 : 0, std::memory_order_relaxed);
++  g_followsApp.store(follows ? 1 : 0, std::memory_order_relaxed);
++}
++
++static void CaptureWindowScreen(void) {
++  NSWindow* window = HostWindow();
++  NSScreen* screen = window != nil ? window.screen : nil;
++  if (screen == nil)
++    screen = [NSScreen mainScreen];
++  CaptureScreen(screen);
++}
++
++// The header marks this setter iOS-only. The Mac window's display link
++// implements it anyway (checked on this machine); the call is by selector
++// so the compiler's availability note does not reject the build.
++static void SetPreferredRange(CADisplayLink* link, CAFrameRateRange range) {
++  SEL sel = @selector(setPreferredFrameRateRange:);
++  if (link == nil || ![link respondsToSelector:sel])
++    return;
++  NSMethodSignature* sig = [link methodSignatureForSelector:sel];
++  NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
++  [inv setSelector:sel];
++  [inv setTarget:link];
++  [inv setArgument:&range atIndex:2];
++  [inv invoke];
++}
++
++static void ApplyFrameRange(float minHz, float maxHz, float preferredHz) {
++  if (@available(macOS 14.0, *)) {
++    NSWindow* window = HostWindow();
++    if (window == nil)
++      return;
++    if (minHz <= 0.f || maxHz < minHz || preferredHz < minHz || preferredHz > maxHz) {
++      if (g_tick != nil)
++        SetPreferredRange(g_tick.link, CAFrameRateRangeDefault);
++      return;
++    }
++    if (g_tick == nil) {
++      g_tick = [AuroraDisplayTick new];
++      g_tick.link = [window displayLinkWithTarget:g_tick selector:@selector(tick:)];
++      [g_tick.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
++    }
++    SetPreferredRange(g_tick.link, CAFrameRateRangeMake(minHz, maxHz, preferredHz));
++    const int imin = static_cast<int>(lroundf(minHz));
++    const int imax = static_cast<int>(lroundf(maxHz));
++    const int ipref = static_cast<int>(lroundf(preferredHz));
++    if (imin != g_loggedMin || imax != g_loggedMax || ipref != g_loggedPreferred) {
++      g_loggedMin = imin;
++      g_loggedMax = imax;
++      g_loggedPreferred = ipref;
++      std::fprintf(stderr, "[display] refresh range %d-%d Hz, preferred %d\n", imin, imax, ipref);
++    }
++  }
++}
++
++@implementation AuroraDisplayTick
++- (void)tick:(CADisplayLink*)link {
++  static int ticks = 0;
++  if ((++ticks % 30) == 1)
++    CaptureWindowScreen();
++  const CFTimeInterval duration = link.duration;
++  if (duration < 0.002 || duration > 0.05)
++    return;
++  const int64_t ns = static_cast<int64_t>(llround(duration * 1e9));
++  const int64_t prev = g_periodNs.load(std::memory_order_relaxed);
++  g_periodNs.store(prev > 0 ? prev + (ns - prev) / 8 : ns, std::memory_order_relaxed);
++}
++@end
++
++extern "C" bool aurora_metal_screen_refresh(float* min_hz, float* max_hz, int* variable, int* follows_app) {
++  if ([NSThread isMainThread])
++    CaptureWindowScreen();
++  if (min_hz != nullptr)
++    *min_hz = g_minHz.load(std::memory_order_relaxed);
++  if (max_hz != nullptr)
++    *max_hz = g_maxHz.load(std::memory_order_relaxed);
++  if (variable != nullptr)
++    *variable = g_variable.load(std::memory_order_relaxed);
++  if (follows_app != nullptr)
++    *follows_app = g_followsApp.load(std::memory_order_relaxed);
++  return g_maxHz.load(std::memory_order_relaxed) >= 1.f;
++}
++
++extern "C" int64_t aurora_metal_granted_period_ns(void) {
++  return g_periodNs.load(std::memory_order_relaxed);
++}
++
++extern "C" void aurora_metal_set_frame_range(float min_hz, float max_hz, float preferred_hz) {
++  if ([NSThread isMainThread]) {
++    ApplyFrameRange(min_hz, max_hz, preferred_hz);
++    return;
++  }
++  dispatch_async(dispatch_get_main_queue(), ^{
++    ApplyFrameRange(min_hz, max_hz, preferred_hz);
++  });
++}
++#endif
 diff --git a/graphics/aurora/lib/gfx/common.cpp b/graphics/aurora/lib/gfx/common.cpp
 index a64dd2d..7ec4e48 100644
 --- a/graphics/aurora/lib/gfx/common.cpp
@@ -5663,963 +6112,8 @@ index 7af8fca..4c14e34 100644
    if (!cont)
      g_requested.store(false, std::memory_order_release);
    else
-diff --git a/graphics/aurora/lib/gfx/glow.cpp b/graphics/aurora/lib/gfx/glow.cpp
-new file mode 100644
-index 0000000..50b0adb
---- /dev/null
-+++ b/graphics/aurora/lib/gfx/glow.cpp
-@@ -0,0 +1,880 @@
-+#include "glow.hpp"
-+
-+#include "../webgpu/gpu_prof.hpp"
-+
-+#include <atomic>
-+#include <chrono>
-+#include <cstdlib>
-+#include <cstring>
-+#include <algorithm>
-+#include <string>
-+#include <vector>
-+
-+namespace aurora::gfx::glow {
-+namespace {
-+using webgpu::g_device;
-+using webgpu::g_queue;
-+
-+constexpr auto kFormat = wgpu::TextureFormat::RGBA16Float;
-+constexpr uint32_t kMaxLevels = 5;
-+
-+// Full-screen triangle; down = 13 taps (Jimenez, "Next Generation Post
-+// Processing in Call of Duty: Advanced Warfare"), up = 3x3 tent added to the
-+// level above, compose = the tent of the top level times the strength.
-+constexpr const char* kShader = R"(
-+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
-+@vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
-+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-+  var o: VOut;
-+  o.pos = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-+  o.uv = p;
-+  return o;
-+}
-+@group(0) @binding(0) var src: texture_2d<f32>;
-+@group(0) @binding(1) var samp: sampler;
-+struct Params { a: vec4f, b: vec4f, c: vec4f, d: vec4f };
-+@group(0) @binding(2) var<uniform> params: Params;
-+fn tap(uv: vec2f, t: vec2f, x: f32, y: f32) -> vec3f {
-+  return textureSampleLevel(src, samp, uv + t * vec2f(x, y), 0.0).rgb;
-+}
-+fn tent(uv: vec2f) -> vec3f {
-+  let t = 1.0 / vec2f(textureDimensions(src));
-+  return (tap(uv, t, -1.0, -1.0) + tap(uv, t, 1.0, -1.0) + tap(uv, t, -1.0, 1.0) + tap(uv, t, 1.0, 1.0)
-+        + 2.0 * (tap(uv, t, 0.0, -1.0) + tap(uv, t, -1.0, 0.0) + tap(uv, t, 1.0, 0.0) + tap(uv, t, 0.0, 1.0))
-+        + 4.0 * tap(uv, t, 0.0, 0.0)) / 16.0;
-+}
-+@fragment fn down(in: VOut) -> @location(0) vec4f {
-+  let t = 1.0 / vec2f(textureDimensions(src));
-+  let uv = in.uv;
-+  let outer = tap(uv, t, -2.0, -2.0) + tap(uv, t, 2.0, -2.0) + tap(uv, t, -2.0, 2.0) + tap(uv, t, 2.0, 2.0);
-+  let cross = tap(uv, t, 0.0, -2.0) + tap(uv, t, -2.0, 0.0) + tap(uv, t, 2.0, 0.0) + tap(uv, t, 0.0, 2.0);
-+  let inner = tap(uv, t, -1.0, -1.0) + tap(uv, t, 1.0, -1.0) + tap(uv, t, -1.0, 1.0) + tap(uv, t, 1.0, 1.0);
-+  let c = tap(uv, t, 0.0, 0.0) * 0.125 + outer * 0.03125 + cross * 0.0625 + inner * 0.125;
-+  return vec4f(max(c, vec3f(0.0)), 1.0);
-+}
-+// a = (strength, threshold, knee, scene weight), b = (saturation boost,
-+// spread: each wider level's share, cap, 0).
-+@fragment fn up(in: VOut) -> @location(0) vec4f {
-+  return vec4f(tent(in.uv) * params.b.y, 1.0);
-+}
-+@fragment fn show(in: VOut) -> @location(0) vec4f {
-+  return vec4f(textureSampleLevel(src, samp, in.uv, 0.0).rgb, 1.0);
-+}
-+@fragment fn compose(in: VOut) -> @location(0) vec4f {
-+  return vec4f(tent(in.uv) * params.a.x, 0.0);
-+}
-+// The scene's lights: what scores over the threshold, with a soft knee, times
-+// the scene weight. The score is the brightest channel raised by saturation:
-+// Eternal Darkness is dark, and what glows in it (a portal, flames, magick,
-+// runes) is vivid colour rather than bright; lit stone and skin are not.
-+fn bright_of(c: vec3f) -> vec3f {
-+  let hi = max(c.r, max(c.g, c.b));
-+  let lo = min(c.r, min(c.g, c.b));
-+  let sat = (hi - lo) / max(hi, 1e-4);
-+  let score = hi * (1.0 + params.b.x * sat * sat);
-+  let t = params.a.y;
-+  let k = params.a.z;
-+  var soft = clamp(score - t + k, 0.0, 2.0 * k);
-+  soft = soft * soft / (4.0 * k + 1e-4);
-+  // Over the threshold by at most the cap (b.z): a sunlit floor feeds the
-+  // glow about as much as a portal does, not four times as much.
-+  let w = min(max(soft, score - t), params.b.z) / max(score, 1e-4);
-+  return c * w * params.a.w;
-+}
-+// Straight from the full-size frame into the half-size first level: four
-+// taps between texels, each the average of 2x2, judged separately.
-+@fragment fn bright(in: VOut) -> @location(0) vec4f {
-+  let t = 1.0 / vec2f(textureDimensions(src));
-+  let c = bright_of(tap(in.uv, t, -1.0, -1.0)) + bright_of(tap(in.uv, t, 1.0, -1.0))
-+        + bright_of(tap(in.uv, t, -1.0, 1.0)) + bright_of(tap(in.uv, t, 1.0, 1.0));
-+  return vec4f(c * 0.25, 1.0);
-+}
-+)";
-+
-+// HDR present (the window's 16-bit extended linear sRGB surface): the frame
-+// and its glow added in the game's own (sRGB) values, then made linear with
-+// the curve carried on past 1.0, so all that reached white in SDR now goes
-+// brighter. c = (paper white, glow gain, peak, 0).
-+constexpr const char* kPresentShader = R"(
-+@group(0) @binding(0) var efb_sampler: sampler;
-+@group(0) @binding(1) var efb_texture: texture_2d<f32>;
-+struct Params { a: vec4f, b: vec4f, c: vec4f, d: vec4f };
-+@group(1) @binding(0) var src: texture_2d<f32>;
-+@group(1) @binding(1) var samp: sampler;
-+@group(1) @binding(2) var<uniform> params: Params;
-+@group(2) @binding(0) var highlights: texture_2d<f32>;
-+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
-+@vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
-+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-+  var o: VOut;
-+  o.pos = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-+  o.uv = p;
-+  return o;
-+}
-+// The game's values as light: as an SDR screen (or the TV the game was made
-+// for) shows them, a plain 2.2 power curve. The sRGB curve's straight foot
-+// lifts the darkest shades (7/255 four times as bright) and a dark game
-+// looked washed out next to SDR. AURORA_HDR_SRGB_CURVE=1: the sRGB curve.
-+const SRGB_CURVE: bool = false;
-+fn to_linear(c: vec3f) -> vec3f {
-+  let v = max(c, vec3f(0.0));
-+  if (SRGB_CURVE) {
-+    return select(pow((v + 0.055) / 1.055, vec3f(2.4)), v / 12.92, v <= vec3f(0.04045));
-+  }
-+  return pow(v, vec3f(2.2));
-+}
-+// d = (SDR white in nits, the display's peak in nits, black level, test
-+// pattern). The surface's encoding of light in nits: extended linear sRGB
-+// with 1.0 = LINEAR_NITS (macOS's EDR, 1.0 being the system's SDR white,
-+// taken as 100; Windows' scRGB, 80); for HDR10, BT.709 to BT.2020 primaries
-+// and the PQ curve (SMPTE ST 2084).
-+const PQ_OUT: bool = false;
-+const LINEAR_NITS: f32 = 100.0;
-+fn encode_out(nits: vec3f) -> vec3f {
-+  if (!PQ_OUT) {
-+    return nits / LINEAR_NITS;
-+  }
-+  let m = mat3x3f(vec3f(0.6274040, 0.0690970, 0.0163916), vec3f(0.3292820, 0.9195400, 0.0880132),
-+                  vec3f(0.0433136, 0.0113612, 0.8955950));
-+  let y = clamp(m * nits / 10000.0, vec3f(0.0), vec3f(1.0));
-+  let ym = pow(y, vec3f(0.1593017578125));
-+  return pow((0.8359375 + 18.8515625 * ym) / (1.0 + 18.6875 * ym), vec3f(78.84375));
-+}
-+// Light past three quarters of the display's peak eases towards it rather
-+// than clipping.
-+fn shoulder(n: vec3f) -> vec3f {
-+  let p = params.d.y;
-+  let k = 0.75 * p;
-+  return select(n, k + (p - k) * (1.0 - exp(-(n - k) / (p - k))), n > vec3f(k));
-+}
-+// Black level (calibration): lifts the darkest light (d.z > 0) or sinks it.
-+fn black_level(lin: vec3f) -> vec3f {
-+  let b = params.d.z;
-+  if (b >= 0.0) {
-+    return lin * (1.0 - b) + b;
-+  }
-+  return max(lin + b, vec3f(0.0)) / (1.0 + b);
-+}
-+// The calibration patterns: a ring in a box at the screen's centre.
-+fn ring(uv: vec2f) -> bool {
-+  let dims = vec2f(textureDimensions(efb_texture));
-+  let p = (uv - 0.5) * vec2f(dims.x / max(dims.y, 1.0), 1.0);
-+  return abs(length(p) - 0.07) < 0.018;
-+}
-+fn in_box(uv: vec2f, half: f32) -> bool {
-+  let dims = vec2f(textureDimensions(efb_texture));
-+  let p = abs((uv - 0.5) * vec2f(dims.x / max(dims.y, 1.0), 1.0));
-+  return p.x < half && p.y < half;
-+}
-+fn tap(uv: vec2f, t: vec2f, x: f32, y: f32) -> vec3f {
-+  return textureSampleLevel(src, samp, uv + t * vec2f(x, y), 0.0).rgb;
-+}
-+fn tent(uv: vec2f) -> vec3f {
-+  let t = 1.0 / vec2f(textureDimensions(src));
-+  return (tap(uv, t, -1.0, -1.0) + tap(uv, t, 1.0, -1.0) + tap(uv, t, -1.0, 1.0) + tap(uv, t, 1.0, 1.0)
-+        + 2.0 * (tap(uv, t, 0.0, -1.0) + tap(uv, t, -1.0, 0.0) + tap(uv, t, 1.0, 0.0) + tap(uv, t, 0.0, 1.0))
-+        + 4.0 * tap(uv, t, 0.0, 0.0)) / 16.0;
-+}
-+@fragment fn present(in: VOut) -> @location(0) vec4f {
-+  let pattern = i32(params.d.w);
-+  if (pattern == 1 && in_box(in.uv, 0.19)) {
-+    // Peak: the box at the chosen peak, the ring at the most a signal can
-+    // ask for; the ring disappears once the box reaches what the display
-+    // shows. A black border round it; the game's picture beyond.
-+    var n = 0.0;
-+    if (in_box(in.uv, 0.16)) {
-+      n = select(params.d.y, 10000.0, ring(in.uv));
-+    }
-+    return vec4f(encode_out(vec3f(n)), 1.0);
-+  }
-+  if (pattern == 4) {
-+    // Brightness with no game picture yet (the launcher): eleven grey steps,
-+    // black to SDR white, shown as the game's picture is.
-+    let dims = vec2f(textureDimensions(efb_texture));
-+    let p = (in.uv - 0.5) * vec2f(dims.x / max(dims.y, 1.0), 1.0);
-+    var v = 0.0;
-+    if (abs(p.y) < 0.09 && abs(p.x) < 0.55) {
-+      v = min(floor((p.x + 0.55) / 0.1), 10.0) / 10.0;
-+    }
-+    return vec4f(encode_out(black_level(to_linear(vec3f(v))) * params.d.x), 1.0);
-+  }
-+  if (pattern == 3) {
-+    // Black level with no game picture yet: eleven dark grey steps, black to
-+    // 20/255, shown as the game's picture is.
-+    let dims = vec2f(textureDimensions(efb_texture));
-+    let p = (in.uv - 0.5) * vec2f(dims.x / max(dims.y, 1.0), 1.0);
-+    var v = 0.0;
-+    if (abs(p.y) < 0.09 && abs(p.x) < 0.55) {
-+      v = min(floor((p.x + 0.55) / 0.1), 10.0) * 2.0 / 255.0;
-+    }
-+    return vec4f(encode_out(black_level(to_linear(vec3f(v))) * params.d.x), 1.0);
-+  }
-+  // No derivatives: the peak box above branches on the position first.
-+  let c = textureSampleLevel(efb_texture, efb_sampler, in.uv, 0.0).rgb;
-+  let g = tent(in.uv) * params.a.x * params.c.y;
-+  // The scene's highlights (never the HUD: they are taken before it) shine
-+  // up to c.w past their SDR level.
-+  let h = textureSampleLevel(highlights, samp, in.uv, 0.0).rgb;
-+  let k = clamp(max(h.r, max(h.g, h.b)) / max(params.b.z * 0.5, 1e-3), 0.0, 1.0);
-+  let lin = black_level(to_linear(c + g)) * (1.0 + params.c.w * k);
-+  // A menu page (c.x): its white at video's white (c.z), not the paper white.
-+  let white = select(params.d.x, params.c.z, params.c.x > 0.5);
-+  return vec4f(encode_out(shoulder(lin * white)), 1.0);
-+}
-+// A page drawn over the picture (premultiplied alpha).
-+@fragment fn overlay(in: VOut) -> @location(0) vec4f {
-+  let c = textureSample(efb_texture, efb_sampler, in.uv);
-+  let rgb = select(vec3f(0.0), encode_out(to_linear(c.rgb / c.a) * params.c.z) * c.a, c.a > 0.0);
-+  return vec4f(rgb, c.a);
-+}
-+)";
-+
-+float env_float(const char* name, float fallback) {
-+  const char* e = std::getenv(name);
-+  return e != nullptr ? static_cast<float>(std::atof(e)) : fallback;
-+}
-+// AURORA_GLOW=<strength> (testing): overrides the game's setting.
-+std::atomic<float> g_strength{env_float("AURORA_GLOW", 0.f)};
-+// AURORA_GLOW_THRESHOLD / _KNEE / _SCENE (testing): the scene's highlights.
-+const float g_threshold = env_float("AURORA_GLOW_THRESHOLD", 0.45f);
-+const float g_knee = env_float("AURORA_GLOW_KNEE", 0.15f);
-+const float g_scene = env_float("AURORA_GLOW_SCENE", 1.0f);
-+const float g_saturation = env_float("AURORA_GLOW_SATURATION", 1.5f);
-+const float g_spread = env_float("AURORA_GLOW_SPREAD", 0.65f);
-+const float g_cap = env_float("AURORA_GLOW_CAP", 0.3f);
-+// HDR (AURORA_HDR_* for testing): SDR white's level on the surface (1.0 =
-+// the system's own SDR white), the glow's gain over SDR, the brightest output.
-+const float g_hdrGain = env_float("AURORA_HDR_GLOW", 1.0f);
-+// HDR levels (the calibration, set_hdr_levels; AURORA_HDR_PAPER_NITS and
-+// AURORA_HDR_PEAK_NITS override for testing): SDR white and the display's
-+// peak in nits, the black level, and the test pattern shown (0 none).
-+std::atomic<float> g_paperNits{env_float("AURORA_HDR_PAPER_NITS", 140.0f)};
-+std::atomic<float> g_peakNits{env_float("AURORA_HDR_PEAK_NITS", 1000.0f)};
-+std::atomic<float> g_blackLevel{0.f};
-+std::atomic<int> g_pattern{static_cast<int>(env_float("AURORA_HDR_PATTERN", 0.f))};  // AURORA_HDR_PATTERN (testing)
-+const bool g_paperFromEnv = std::getenv("AURORA_HDR_PAPER_NITS") != nullptr;
-+const bool g_peakFromEnv = std::getenv("AURORA_HDR_PEAK_NITS") != nullptr;
-+// The scene's highlights (lamps, flames, sunlight, a portal) up to this much
-+// past their SDR level, glow or not.
-+std::atomic<float> g_highlight{env_float("AURORA_HDR_HIGHLIGHT", 2.5f)};
-+const bool g_highlightFromEnv = std::getenv("AURORA_HDR_HIGHLIGHT") != nullptr;
-+// AURORA_GLOW_SHOW=1 (testing): the frame shows the glow buffer (what glows)
-+// instead of the game.
-+const bool g_show = std::getenv("AURORA_GLOW_SHOW") != nullptr;
-+const bool g_strengthFromEnv = std::getenv("AURORA_GLOW") != nullptr;
-+
-+struct Level {
-+  wgpu::Texture texture;
-+  wgpu::TextureView view;
-+  wgpu::BindGroup source; // this level as the source of the next pass
-+};
-+
-+wgpu::TextureView g_sceneView; // the EFB the scene's highlights come from
-+wgpu::BindGroup g_sceneSource;
-+bool g_sceneTaken = false;     // level 0 holds this frame's scene highlights
-+wgpu::Texture g_ms;
-+wgpu::TextureView g_msView;
-+Level g_base; // the glow buffer (resolved)
-+Level g_sharp; // level 0 before the blur: the scene's highlights (HDR)
-+std::vector<Level> g_levels;
-+wgpu::Extent3D g_size{};
-+uint32_t g_samples = 0;
-+bool g_drawn = false;      // glow drawn since the last compose
-+bool g_presentGlow = false; // level 0 holds the shown frame's glow (HDR present)
-+bool g_needClear = true;   // next glow pass starts from black
-+// The emit chain (begin_emit_pass): its own buffer and levels.
-+Level g_eBase;
-+wgpu::Texture g_eMs;
-+wgpu::TextureView g_eMsView;
-+std::vector<Level> g_eLevels;
-+wgpu::Extent3D g_eSize{};
-+uint32_t g_eSamples = 0;
-+bool g_eDrawn = false, g_eNeedClear = true, g_ePresent = false;
-+std::atomic<float> g_emitStrength{0.6f};
-+// A movie plays (set_movie): shown as video is, its white at SDR white, with
-+// no highlights or glow; the game's paper white made a bright movie glare.
-+// The game sets it for every cutscene too, so the white eases between paper
-+// and video white over kMovieEaseS rather than jumping as one starts or ends
-+// (a scene often keeps moving across the switch, the Tome photo zooming in).
-+std::atomic<bool> g_movie{false};
-+constexpr float kMovieEaseS = 0.4f;
-+// A menu page is shown (present_hdr with no glow): its white at the same
-+// video white, not the game's paper white (the parchment glared).
-+bool g_uiPage = false;
-+
-+wgpu::ShaderModule g_module;
-+wgpu::BindGroupLayout g_layout;
-+// What was drawn over the scene after it was taken (the black bars, the HUD,
-+// a fade): the finished frame (group 0) against the scene's copy (group 1),
-+// both at the levels' half size. Multiplies what is under it (glow,
-+// highlights) by 0 where something brighter was drawn over the scene, by
-+// what still shows of it where it was darkened, 1 where nothing covered it.
-+// A row or column black right across the finished frame is a bar, whatever
-+// was under it (a bar over a dark scene leaves it unchanged).
-+constexpr const char* kCoverShader = R"(
-+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
-+@vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
-+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-+  var o: VOut;
-+  o.pos = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-+  o.uv = p;
-+  return o;
-+}
-+@group(0) @binding(0) var finished: texture_2d<f32>;
-+@group(0) @binding(1) var samp: sampler;
-+@group(1) @binding(0) var scene: texture_2d<f32>;
-+fn brightest(uv: vec2f) -> f32 {
-+  let c = textureSampleLevel(finished, samp, uv, 0.0).rgb;
-+  return max(c.r, max(c.g, c.b));
-+}
-+@fragment fn cover(in: VOut) -> @location(0) vec4f {
-+  var row = 0.0;
-+  var column = 0.0;
-+  for (var i = 0; i < 24; i++) {
-+    let t = (f32(i) + 0.5) / 24.0;
-+    row = max(row, brightest(vec2f(t, in.uv.y)));
-+    column = max(column, brightest(vec2f(in.uv.x, t)));
-+  }
-+  if (row < 0.004 || column < 0.004) {
-+    return vec4f(0.0, 0.0, 0.0, 1.0);
-+  }
-+  let a = textureSampleLevel(finished, samp, in.uv, 0.0).rgb;
-+  let b = textureSampleLevel(scene, samp, in.uv, 0.0).rgb;
-+  let d = max(abs(a.r - b.r), max(abs(a.g - b.g), abs(a.b - b.b)));
-+  let la = dot(a, vec3f(0.299, 0.587, 0.114));
-+  let lb = dot(b, vec3f(0.299, 0.587, 0.114));
-+  let shows = select(clamp(la / max(lb, 1e-3), 0.0, 1.0), 0.0, la > lb + 0.01);
-+  let m = mix(1.0, shows, smoothstep(0.02, 0.08, d));
-+  return vec4f(m, m, m, 1.0);
-+}
-+)";
-+
-+wgpu::PipelineLayout g_pipelineLayout;
-+wgpu::Sampler g_sampler;
-+wgpu::Buffer g_uniform;
-+float g_uniformValue = -1.f;
-+bool g_uniformWritten = false;
-+wgpu::RenderPipeline g_down, g_downAdd, g_up, g_bright, g_copy, g_cover;
-+std::vector<std::pair<wgpu::TextureFormat, wgpu::RenderPipeline>> g_compose;
-+Level g_split;                 // the scene as taken (half size), for cover
-+bool g_splitTaken = false;
-+wgpu::TextureView g_finishedView; // the finished frame cover compares
-+wgpu::BindGroup g_finishedSource;
-+
-+// cover: the target times the cover's mask (dst * src), colour only.
-+wgpu::RenderPipeline make_cover_pipeline() {
-+  wgpu::ShaderSourceWGSL source{};
-+  source.code = kCoverShader;
-+  const wgpu::ShaderModuleDescriptor moduleDesc{.nextInChain = &source, .label = "Glow cover"};
-+  const auto module = g_device.CreateShaderModule(&moduleDesc);
-+  const std::array layouts{g_layout, g_layout};
-+  const wgpu::PipelineLayoutDescriptor layoutDesc{
-+      .label = "Glow cover", .bindGroupLayoutCount = layouts.size(), .bindGroupLayouts = layouts.data()};
-+  const auto layout = g_device.CreatePipelineLayout(&layoutDesc);
-+  const wgpu::BlendState blend{
-+      .color = {.operation = wgpu::BlendOperation::Add,
-+                .srcFactor = wgpu::BlendFactor::Zero,
-+                .dstFactor = wgpu::BlendFactor::Src},
-+      .alpha = {.operation = wgpu::BlendOperation::Add,
-+                .srcFactor = wgpu::BlendFactor::Zero,
-+                .dstFactor = wgpu::BlendFactor::One},
-+  };
-+  const wgpu::ColorTargetState target{
-+      .format = kFormat,
-+      .blend = &blend,
-+      .writeMask = wgpu::ColorWriteMask::Red | wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue,
-+  };
-+  const wgpu::FragmentState fragment{.module = module, .entryPoint = "cover", .targetCount = 1, .targets = &target};
-+  const wgpu::RenderPipelineDescriptor desc{
-+      .label = "Glow cover",
-+      .layout = layout,
-+      .vertex = {.module = module, .entryPoint = "vs"},
-+      .primitive = {.topology = wgpu::PrimitiveTopology::TriangleList},
-+      .fragment = &fragment,
-+  };
-+  return g_device.CreateRenderPipeline(&desc);
-+}
-+
-+// add: dst + src. screen (the compose onto the frame): dst + src * (1 - dst),
-+// which lifts the dark round a light and never pushes a bright wall past white.
-+wgpu::RenderPipeline make_pipeline(const char* entry, wgpu::TextureFormat format, bool add, bool rgbOnly,
-+                                   bool screen = false) {
-+  const wgpu::BlendState blend{
-+      .color = {.operation = wgpu::BlendOperation::Add,
-+                .srcFactor = screen ? wgpu::BlendFactor::OneMinusDst : wgpu::BlendFactor::One,
-+                .dstFactor = wgpu::BlendFactor::One},
-+      .alpha = {.operation = wgpu::BlendOperation::Add,
-+                .srcFactor = wgpu::BlendFactor::Zero,
-+                .dstFactor = wgpu::BlendFactor::One},
-+  };
-+  const wgpu::ColorTargetState target{
-+      .format = format,
-+      .blend = add ? &blend : nullptr,
-+      .writeMask = rgbOnly ? wgpu::ColorWriteMask::Red | wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue
-+                           : wgpu::ColorWriteMask::All,
-+  };
-+  const wgpu::FragmentState fragment{
-+      .module = g_module,
-+      .entryPoint = entry,
-+      .targetCount = 1,
-+      .targets = &target,
-+  };
-+  const wgpu::RenderPipelineDescriptor desc{
-+      .label = "Glow",
-+      .layout = g_pipelineLayout,
-+      .vertex = {.module = g_module, .entryPoint = "vs"},
-+      .primitive = {.topology = wgpu::PrimitiveTopology::TriangleList},
-+      .fragment = &fragment,
-+  };
-+  return g_device.CreateRenderPipeline(&desc);
-+}
-+
-+void init_shared() {
-+  if (g_module)
-+    return;
-+  wgpu::ShaderSourceWGSL source{};
-+  source.code = kShader;
-+  const wgpu::ShaderModuleDescriptor moduleDesc{.nextInChain = &source, .label = "Glow"};
-+  g_module = g_device.CreateShaderModule(&moduleDesc);
-+  const std::array entries{
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 0,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .texture = {.sampleType = wgpu::TextureSampleType::Float, .viewDimension = wgpu::TextureViewDimension::e2D},
-+      },
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 1,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .sampler = {.type = wgpu::SamplerBindingType::Filtering},
-+      },
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 2,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .buffer = {.type = wgpu::BufferBindingType::Uniform, .minBindingSize = 64},
-+      },
-+  };
-+  const wgpu::BindGroupLayoutDescriptor layoutDesc{
-+      .label = "Glow", .entryCount = entries.size(), .entries = entries.data()};
-+  g_layout = g_device.CreateBindGroupLayout(&layoutDesc);
-+  const wgpu::PipelineLayoutDescriptor pipelineLayoutDesc{
-+      .label = "Glow", .bindGroupLayoutCount = 1, .bindGroupLayouts = &g_layout};
-+  g_pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDesc);
-+  const wgpu::SamplerDescriptor samplerDesc{
-+      .label = "Glow",
-+      .addressModeU = wgpu::AddressMode::ClampToEdge,
-+      .addressModeV = wgpu::AddressMode::ClampToEdge,
-+      .magFilter = wgpu::FilterMode::Linear,
-+      .minFilter = wgpu::FilterMode::Linear,
-+  };
-+  g_sampler = g_device.CreateSampler(&samplerDesc);
-+  const wgpu::BufferDescriptor bufferDesc{
-+      .label = "Glow", .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, .size = 64};
-+  g_uniform = g_device.CreateBuffer(&bufferDesc);
-+  g_down = make_pipeline("down", kFormat, false, false);
-+  g_up = make_pipeline("up", kFormat, true, false);
-+  g_downAdd = make_pipeline("down", kFormat, true, false);
-+  g_bright = make_pipeline("bright", kFormat, false, false);
-+  g_copy = make_pipeline("show", kFormat, false, false);
-+  g_cover = make_cover_pipeline();
-+}
-+
-+wgpu::BindGroup source_group(const wgpu::TextureView& view, const char* label) {
-+  const std::array entries{
-+      wgpu::BindGroupEntry{.binding = 0, .textureView = view},
-+      wgpu::BindGroupEntry{.binding = 1, .sampler = g_sampler},
-+      wgpu::BindGroupEntry{.binding = 2, .buffer = g_uniform, .size = 64},
-+  };
-+  const wgpu::BindGroupDescriptor groupDesc{
-+      .label = label, .layout = g_layout, .entryCount = entries.size(), .entries = entries.data()};
-+  return g_device.CreateBindGroup(&groupDesc);
-+}
-+
-+Level make_level(uint32_t width, uint32_t height, const char* label) {
-+  const wgpu::TextureDescriptor desc{
-+      .label = label,
-+      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-+      .size = {width, height, 1},
-+      .format = kFormat,
-+  };
-+  Level level;
-+  level.texture = g_device.CreateTexture(&desc);
-+  level.view = level.texture.CreateView();
-+  level.source = source_group(level.view, label);
-+  return level;
-+}
-+
-+void make_targets(const wgpu::Extent3D& size, uint32_t samples) {
-+  init_shared();
-+  g_size = size;
-+  g_samples = samples;
-+  g_base = make_level(size.width, size.height, "Glow buffer");
-+  g_ms = {};
-+  g_msView = {};
-+  if (samples > 1) {
-+    const wgpu::TextureDescriptor desc{
-+        .label = "Glow buffer (MSAA)",
-+        .usage = wgpu::TextureUsage::RenderAttachment,
-+        .size = {size.width, size.height, 1},
-+        .format = kFormat,
-+        .sampleCount = samples,
-+    };
-+    g_ms = g_device.CreateTexture(&desc);
-+    g_msView = g_ms.CreateView();
-+  }
-+  g_levels.clear();
-+  g_sharp = make_level((size.width + 1) / 2, (size.height + 1) / 2, "Glow highlights");
-+  g_split = make_level((size.width + 1) / 2, (size.height + 1) / 2, "Glow scene copy");
-+  g_splitTaken = false;
-+  uint32_t w = size.width, h = size.height;
-+  while (g_levels.size() < kMaxLevels && w >= 16 && h >= 16) {
-+    w = (w + 1) / 2;
-+    h = (h + 1) / 2;
-+    g_levels.push_back(make_level(w, h, "Glow level"));
-+  }
-+  g_sceneTaken = false;
-+  g_needClear = true;
-+  g_drawn = false;
-+}
-+
-+void ensure_emit_targets(const wgpu::Extent3D& size, uint32_t samples) {
-+  if (g_eBase.texture && g_eSize.width == size.width && g_eSize.height == size.height && g_eSamples == samples)
-+    return;
-+  init_shared();
-+  g_eSize = size;
-+  g_eSamples = samples;
-+  g_eBase = make_level(size.width, size.height, "Emit buffer");
-+  g_eMs = {};
-+  g_eMsView = {};
-+  if (samples > 1) {
-+    const wgpu::TextureDescriptor desc{
-+        .label = "Emit buffer (MSAA)",
-+        .usage = wgpu::TextureUsage::RenderAttachment,
-+        .size = {size.width, size.height, 1},
-+        .format = kFormat,
-+        .sampleCount = samples,
-+    };
-+    g_eMs = g_device.CreateTexture(&desc);
-+    g_eMsView = g_eMs.CreateView();
-+  }
-+  g_eLevels.clear();
-+  uint32_t w = size.width, h = size.height;
-+  while (g_eLevels.size() < kMaxLevels && w >= 16 && h >= 16) {
-+    w = (w + 1) / 2;
-+    h = (h + 1) / 2;
-+    g_eLevels.push_back(make_level(w, h, "Emit level"));
-+  }
-+  g_eNeedClear = true;
-+  g_eDrawn = false;
-+}
-+
-+void ensure_targets(const wgpu::Extent3D& size, uint32_t samples) {
-+  if (!g_base.texture || g_size.width != size.width || g_size.height != size.height || g_samples != samples)
-+    make_targets(size, samples);
-+}
-+
-+void draw(const wgpu::CommandEncoder& cmd, const wgpu::RenderPipeline& pipeline, const wgpu::BindGroup& source,
-+          const wgpu::TextureView& target, bool load, const char* label) {
-+  const wgpu::RenderPassColorAttachment attachment{
-+      .view = target,
-+      .loadOp = load ? wgpu::LoadOp::Load : wgpu::LoadOp::Clear,
-+      .storeOp = wgpu::StoreOp::Store,
-+      .clearValue = {0.0, 0.0, 0.0, 0.0},
-+  };
-+  const wgpu::RenderPassDescriptor desc{
-+      .label = label,
-+      .colorAttachmentCount = 1,
-+      .colorAttachments = &attachment,
-+  };
-+  auto pass = cmd.BeginRenderPass(&desc);
-+  pass.SetPipeline(pipeline);
-+  pass.SetBindGroup(0, source);
-+  pass.Draw(3);
-+  pass.End();
-+}
-+void write_params() {
-+  // The emit chain is shown (HDR) only with the glow setting off: its strength.
-+  const float glow = g_strength.load(std::memory_order_relaxed);
-+  const float s = glow > 0.f ? glow : g_ePresent ? g_emitStrength.load(std::memory_order_relaxed) : 0.f;
-+  // Video's white: the system's SDR white on EDR (1.0), BT.2408's 203 nits
-+  // where the surface's light is absolute (HDR10, Windows' scRGB).
-+  const float paper = g_paperNits.load(std::memory_order_relaxed);
-+  const float videoWhite = webgpu::hdr_absolute() ? 203.f : 100.f;
-+  // The movie's share of the white, eased (0 the paper white, 1 video's).
-+  static float s_movieMix = 0.f;
-+  static auto s_last = std::chrono::steady_clock::now();
-+  const auto now = std::chrono::steady_clock::now();
-+  const float dt = std::min(std::chrono::duration<float>(now - s_last).count(), 0.25f);
-+  s_last = now;
-+  const float target = g_movie.load(std::memory_order_relaxed) ? 1.f : 0.f;
-+  s_movieMix = target > s_movieMix ? std::min(target, s_movieMix + dt / kMovieEaseS)
-+                                   : std::max(target, s_movieMix - dt / kMovieEaseS);
-+  const float sceneWhite = paper + (std::min(paper, videoWhite) - paper) * s_movieMix;
-+  const float value[16]{s, g_threshold, g_knee, g_scene,
-+                        g_saturation, g_spread, g_cap, 0.f,
-+                        g_uiPage ? 1.f : 0.f, g_hdrGain, std::min(paper, videoWhite),
-+                        g_highlight.load(std::memory_order_relaxed),
-+                        sceneWhite,
-+                        g_peakNits.load(std::memory_order_relaxed),
-+                        g_blackLevel.load(std::memory_order_relaxed),
-+                        static_cast<float>(g_pattern.load(std::memory_order_relaxed))};
-+  static float s_written[16];
-+  if (g_uniformWritten && std::memcmp(value, s_written, sizeof value) == 0)
-+    return;
-+  std::memcpy(s_written, value, sizeof value);
-+  g_uniformWritten = true;
-+  g_queue.WriteBuffer(g_uniform, 0, value, sizeof value);
-+  g_uniformValue = s;
-+}
-+} // namespace
-+
-+float strength() noexcept { return g_strength.load(std::memory_order_relaxed); }
-+
-+bool active() noexcept { return strength() > 0.f || webgpu::g_hdrActive; }
-+
-+void set_hdr_levels(float paperNits, float peakNits, float black) noexcept {
-+  if (!g_paperFromEnv)
-+    g_paperNits.store(paperNits, std::memory_order_relaxed);
-+  if (!g_peakFromEnv)
-+    g_peakNits.store(std::max(peakNits, paperNits * 1.5f), std::memory_order_relaxed);
-+  g_blackLevel.store(black, std::memory_order_relaxed);
-+}
-+
-+void set_hdr_pattern(int pattern) noexcept { g_pattern.store(pattern, std::memory_order_relaxed); }
-+
-+void set_hdr_highlight(float gain) noexcept {
-+  if (!g_highlightFromEnv)
-+    g_highlight.store(gain, std::memory_order_relaxed);
-+}
-+
-+void set_strength(float strength) noexcept {
-+  if (!g_strengthFromEnv)
-+    g_strength.store(strength, std::memory_order_relaxed);
-+}
-+
-+Target begin_pass(const wgpu::Extent3D& size, uint32_t msaaSamples) {
-+  ensure_targets(size, msaaSamples);
-+  Target target{
-+      .view = g_samples > 1 ? g_msView : g_base.view,
-+      .resolveView = g_samples > 1 ? g_base.view : nullptr,
-+      .clear = g_needClear,
-+  };
-+  g_needClear = false;
-+  g_drawn = true;
-+  return target;
-+}
-+
-+Target begin_emit_pass(const wgpu::Extent3D& size, uint32_t msaaSamples) {
-+  ensure_emit_targets(size, msaaSamples);
-+  Target target{
-+      .view = g_eSamples > 1 ? g_eMsView : g_eBase.view,
-+      .resolveView = g_eSamples > 1 ? g_eBase.view : nullptr,
-+      .clear = g_eNeedClear,
-+  };
-+  g_eNeedClear = false;
-+  g_eDrawn = true;
-+  return target;
-+}
-+
-+void set_emit_strength(float strength) noexcept { g_emitStrength.store(strength, std::memory_order_relaxed); }
-+
-+void set_movie(bool playing) noexcept { g_movie.store(playing, std::memory_order_relaxed); }
-+bool movie_playing() noexcept { return g_movie.load(std::memory_order_relaxed); }
-+
-+void take_scene(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& efb, const wgpu::Extent3D& size,
-+                uint32_t msaaSamples) {
-+  if (!active())
-+    return;
-+  ensure_targets(size, msaaSamples);
-+  if (g_levels.empty())
-+    return;
-+  if (g_sceneView.Get() != efb.Get()) {
-+    g_sceneView = efb;
-+    g_sceneSource = source_group(efb, "Glow scene");
-+  }
-+  write_params();
-+  // A later keep (3D drawn after a flat draw) replaces an earlier one.
-+  draw(cmd, g_copy, g_sceneSource, g_split.view, false, "Glow scene copy");
-+  g_splitTaken = true;
-+  if (g_scene <= 0.f)
-+    return;
-+  draw(cmd, g_bright, g_sceneSource, g_levels[0].view, false, "Glow scene");
-+  g_sceneTaken = true;
-+}
-+
-+namespace {
-+// Glow and highlights only where the scene still shows (kCoverShader).
-+void cover(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& target, const char* label) {
-+  const wgpu::RenderPassColorAttachment attachment{
-+      .view = target, .loadOp = wgpu::LoadOp::Load, .storeOp = wgpu::StoreOp::Store};
-+  const wgpu::RenderPassDescriptor desc{.label = label, .colorAttachmentCount = 1, .colorAttachments = &attachment};
-+  auto pass = cmd.BeginRenderPass(&desc);
-+  pass.SetPipeline(g_cover);
-+  pass.SetBindGroup(0, g_finishedSource);
-+  pass.SetBindGroup(1, g_split.source);
-+  pass.Draw(3);
-+  pass.End();
-+}
-+} // namespace
-+
-+void compose(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& dst, wgpu::TextureFormat format,
-+             const wgpu::TextureView& efb) {
-+  // What covered the scene since it was taken (a scene from this frame, the
-+  // same size as the levels): no glow or highlights there.
-+  const bool covered = g_splitTaken && efb && !g_levels.empty() &&
-+                       g_split.texture.GetWidth() == g_levels[0].texture.GetWidth();
-+  g_splitTaken = false;
-+  if (covered && g_finishedView.Get() != efb.Get()) {
-+    g_finishedView = efb;
-+    g_finishedSource = source_group(efb, "Glow finished frame");
-+  }
-+  // The emit chain: blurred down and up as the glow is, for the HDR present.
-+  g_ePresent = g_eDrawn && !g_eLevels.empty();
-+  g_eDrawn = false;
-+  g_eNeedClear = true;
-+  if (g_ePresent) {
-+    write_params();
-+    const webgpu::gpu_prof::Zone zone{cmd, "Emit"};
-+    // As the glow at Soft takes these surfaces: the scene's bright pass, here
-+    // over their own pixels only.
-+    draw(cmd, g_scene > 0.f ? g_bright : g_down, g_eBase.source, g_eLevels[0].view, false, "Emit bright");
-+    for (size_t i = 1; i < g_eLevels.size(); ++i)
-+      draw(cmd, g_down, g_eLevels[i - 1].source, g_eLevels[i].view, false, "Emit down");
-+    for (size_t i = g_eLevels.size() - 1; i-- > 0;)
-+      draw(cmd, g_up, g_eLevels[i + 1].source, g_eLevels[i].view, true, "Emit up");
-+    if (covered && g_eLevels[0].texture.GetWidth() == g_split.texture.GetWidth())
-+      cover(cmd, g_eLevels[0].view, "Emit cover");
-+  }
-+  // Nothing glows this frame (a menu, the quote screen): the present adds no
-+  // glow, not the last 3D frame's left in level 0.
-+  g_presentGlow = false;
-+  if ((!g_drawn && !g_sceneTaken) || g_levels.empty())
-+    return;
-+  const bool drawn = g_drawn, scene = g_sceneTaken;
-+  g_drawn = false;
-+  g_sceneTaken = false;
-+  g_needClear = true;
-+  if (!active())
-+    return;
-+  write_params();
-+  wgpu::RenderPipeline compose;
-+  for (const auto& [f, p] : g_compose)
-+    if (f == format)
-+      compose = p;
-+  if (!compose) {
-+    compose = g_show ? make_pipeline("show", format, false, false) : make_pipeline("compose", format, true, true, /*screen=*/true);
-+    g_compose.emplace_back(format, compose);
-+  }
-+  const webgpu::gpu_prof::Zone zone{cmd, "Glow"};
-+  // The additive draws' glow joins the scene's in level 0.
-+  if (drawn)
-+    draw(cmd, scene ? g_downAdd : g_down, g_base.source, g_levels[0].view, scene, "Glow down");
-+  // The highlights alone, before the wider levels are added in (HDR).
-+  {
-+    const wgpu::TexelCopyTextureInfo src{.texture = g_levels[0].texture};
-+    const wgpu::TexelCopyTextureInfo dst{.texture = g_sharp.texture};
-+    const wgpu::Extent3D extent{g_levels[0].texture.GetWidth(), g_levels[0].texture.GetHeight(), 1};
-+    cmd.CopyTextureToTexture(&src, &dst, &extent);
-+  }
-+  for (size_t i = 1; i < g_levels.size(); ++i)
-+    draw(cmd, g_down, g_levels[i - 1].source, g_levels[i].view, false, "Glow down");
-+  for (size_t i = g_levels.size() - 1; i-- > 0;)
-+    draw(cmd, g_up, g_levels[i + 1].source, g_levels[i].view, true, "Glow up");
-+  if (covered) {
-+    cover(cmd, g_levels[0].view, "Glow cover");
-+    cover(cmd, g_sharp.view, "Highlights cover");
-+  }
-+  g_presentGlow = true;
-+  // HDR: the present adds it, past white. Glow off: only HDR's highlights.
-+  if ((webgpu::g_hdrActive && !g_show) || strength() <= 0.f)
-+    return;
-+  draw(cmd, compose, g_levels[0].source, dst, true, "Glow compose");
-+}
-+
-+namespace {
-+wgpu::RenderPipeline g_presentPipeline, g_overlayPipeline;
-+wgpu::TextureFormat g_presentPipelineFormat = wgpu::TextureFormat::Undefined;
-+Level g_black; // no glow (1x1, zeroed)
-+
-+wgpu::RenderPipeline make_present_pipeline(const wgpu::ShaderModule& module, const char* entry, bool overlay) {
-+  const std::array layouts{webgpu::g_CopyBindGroupLayout, g_layout, g_layout};
-+  const wgpu::PipelineLayoutDescriptor layoutDesc{
-+      .label = "HDR present", .bindGroupLayoutCount = layouts.size(), .bindGroupLayouts = layouts.data()};
-+  const auto layout = g_device.CreatePipelineLayout(&layoutDesc);
-+  const wgpu::BlendState premultiplied{
-+      .color = {.operation = wgpu::BlendOperation::Add,
-+                .srcFactor = wgpu::BlendFactor::One,
-+                .dstFactor = wgpu::BlendFactor::OneMinusSrcAlpha},
-+      .alpha = {.operation = wgpu::BlendOperation::Add,
-+                .srcFactor = wgpu::BlendFactor::One,
-+                .dstFactor = wgpu::BlendFactor::OneMinusSrcAlpha},
-+  };
-+  const wgpu::ColorTargetState target{
-+      .format = webgpu::g_presentFormat,
-+      .blend = overlay ? &premultiplied : nullptr,
-+  };
-+  const wgpu::FragmentState fragment{.module = module, .entryPoint = entry, .targetCount = 1, .targets = &target};
-+  const wgpu::RenderPipelineDescriptor desc{
-+      .label = "HDR present",
-+      .layout = layout,
-+      .vertex = {.module = module, .entryPoint = "vs"},
-+      .primitive = {.topology = wgpu::PrimitiveTopology::TriangleList},
-+      .fragment = &fragment,
-+  };
-+  return g_device.CreateRenderPipeline(&desc);
-+}
-+
-+bool ready_present() {
-+  init_shared();
-+  if (!g_black.texture)
-+    g_black = make_level(1, 1, "No glow");
-+  if (g_presentPipelineFormat != webgpu::g_presentFormat) {
-+    std::string code = kPresentShader;
-+    if (webgpu::g_presentFormat == wgpu::TextureFormat::RGB10A2Unorm)
-+      code.replace(code.find("const PQ_OUT: bool = false;"), 27, "const PQ_OUT: bool = true; ");
-+    const std::string nits = "const LINEAR_NITS: f32 = " + std::to_string(webgpu::hdr_linear_nits()) + ";";
-+    code.replace(code.find("const LINEAR_NITS: f32 = 100.0;"), 31, nits);
-+    if (std::getenv("AURORA_HDR_SRGB_CURVE") != nullptr)
-+      code.replace(code.find("const SRGB_CURVE: bool = false;"), 31, "const SRGB_CURVE: bool = true; ");
-+    wgpu::ShaderSourceWGSL source{};
-+    source.code = code.c_str();
-+    const wgpu::ShaderModuleDescriptor moduleDesc{.nextInChain = &source, .label = "HDR present"};
-+    const auto module = g_device.CreateShaderModule(&moduleDesc);
-+    g_presentPipeline = make_present_pipeline(module, "present", false);
-+    g_overlayPipeline = make_present_pipeline(module, "overlay", true);
-+    g_presentPipelineFormat = webgpu::g_presentFormat;
-+  }
-+  write_params();
-+  return g_presentPipeline != nullptr;
-+}
-+} // namespace
-+
-+bool present_hdr(const wgpu::RenderPassEncoder& pass, const wgpu::BindGroup& source, bool withGlow) {
-+  // Before ready_present writes the parameters.
-+  g_uiPage = !withGlow;
-+  if (!ready_present())
-+    return false;
-+  withGlow = withGlow && !g_movie.load(std::memory_order_relaxed);
-+  const bool scene = withGlow && g_presentGlow && !g_levels.empty();
-+  const bool glow = scene && strength() > 0.f;
-+  // With the glow setting off, the emit chain's glow in its place.
-+  const bool emit = withGlow && !glow && g_ePresent && !g_eLevels.empty();
-+  pass.SetPipeline(g_presentPipeline);
-+  pass.SetBindGroup(0, source, 0, nullptr);
-+  pass.SetBindGroup(1, glow ? g_levels[0].source : emit ? g_eLevels[0].source : g_black.source, 0, nullptr);
-+  pass.SetBindGroup(2, scene ? g_sharp.source : g_black.source, 0, nullptr);
-+  pass.Draw(3);
-+  return true;
-+}
-+
-+bool present_hdr_overlay(const wgpu::RenderPassEncoder& pass, const wgpu::BindGroup& source) {
-+  if (!ready_present())
-+    return false;
-+  pass.SetPipeline(g_overlayPipeline);
-+  pass.SetBindGroup(0, source, 0, nullptr);
-+  pass.SetBindGroup(1, g_black.source, 0, nullptr);
-+  pass.SetBindGroup(2, g_black.source, 0, nullptr);
-+  pass.Draw(3);
-+  return true;
-+}
-+
-+} // namespace aurora::gfx::glow
-diff --git a/graphics/aurora/lib/gfx/glow.hpp b/graphics/aurora/lib/gfx/glow.hpp
-new file mode 100644
-index 0000000..753aa07
---- /dev/null
-+++ b/graphics/aurora/lib/gfx/glow.hpp
-@@ -0,0 +1,63 @@
-+#pragma once
-+
-+// GXRuntime recomp patch: glow (bloom). A draw that adds light to the screen
-+// (additive blending: candles, magick, rune glow) is drawn a second time into
-+// a float glow buffer after its EFB pass; at the display copy the buffer is
-+// blurred down a chain of half-size targets and added to the shown frame,
-+// then cleared for the next frame. Everything is encoded on the render
-+// worker. The strength is 0 (off) until aurora_set_glow sets it.
-+
-+#include "../webgpu/gpu.hpp"
-+
-+namespace aurora::gfx::glow {
-+
-+float strength() noexcept;
-+// The glow's scene work runs: glow on, or HDR on (its highlights come from it).
-+bool active() noexcept;
-+// HDR: how far past their SDR level the scene's highlights go (1 + gain).
-+void set_hdr_highlight(float gain) noexcept;
-+// HDR calibration: SDR white and the display's peak in nits, the black level
-+// (lifted above 0, sunk below), and a test pattern in place of the picture
-+// (0 none, 1 peak, 3 black; 2 = the picture, for brightness).
-+void set_hdr_levels(float paperNits, float peakNits, float black) noexcept;
-+void set_hdr_pattern(int pattern) noexcept;
-+void set_strength(float strength) noexcept;
-+
-+// The glow buffer to draw into after an EFB pass (size and samples of the
-+// EFB), made or remade as needed. Clear on the first pass after a display.
-+struct Target {
-+  wgpu::TextureView view;
-+  wgpu::TextureView resolveView; // null without MSAA
-+  bool clear = false;
-+};
-+Target begin_pass(const wgpu::Extent3D& size, uint32_t msaaSamples);
-+// The emit buffer, the same for draws that glow on their own (HDR on, the
-+// glow setting off; gxcore add_emit_texture): blurred at the display copy
-+// like the glow and added by the HDR present at the emit strength.
-+Target begin_emit_pass(const wgpu::Extent3D& size, uint32_t msaaSamples);
-+void set_emit_strength(float strength) noexcept;
-+// A movie is playing: the HDR present shows it at video's white, no glow.
-+void set_movie(bool playing) noexcept;
-+bool movie_playing() noexcept;
-+
-+// Keep the frame's 3D scene (the EFB before the HUD is drawn over it): its
-+// highlights are added to the glow at the next compose, and a copy of it
-+// shows the compose what was drawn over the scene since.
-+void take_scene(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& efb, const wgpu::Extent3D& size,
-+                uint32_t msaaSamples);
-+
-+// Blur this frame's glow and add it to dst (a render texture of the frame:
-+// rect of the EFB's size), then clear the glow for the next frame. Nothing
-+// when no glow was drawn since the last display. efb: the finished frame;
-+// where it differs from the scene taken (the black bars, the HUD, a fade
-+// drawn over it) no glow or highlight is added.
-+void compose(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& dst, wgpu::TextureFormat format,
-+             const wgpu::TextureView& efb);
-+
-+// HDR (webgpu::g_hdrActive): draw the picture (a copy bind group) onto the
-+// window's float surface, with the shown frame's glow added past white when
-+// withGlow; and a premultiplied page over it. False if it can't.
-+bool present_hdr(const wgpu::RenderPassEncoder& pass, const wgpu::BindGroup& source, bool withGlow);
-+bool present_hdr_overlay(const wgpu::RenderPassEncoder& pass, const wgpu::BindGroup& source);
-+
-+} // namespace aurora::gfx::glow
 diff --git a/graphics/aurora/lib/gfx/gxcore_draw.cpp b/graphics/aurora/lib/gfx/gxcore_draw.cpp
-index 71136b9..a5b9acb 100644
+index 71136b9..cdcb313 100644
 --- a/graphics/aurora/lib/gfx/gxcore_draw.cpp
 +++ b/graphics/aurora/lib/gfx/gxcore_draw.cpp
 @@ -1,4 +1,11 @@
@@ -7070,6 +6564,16 @@ index 71136b9..a5b9acb 100644
      attributes.push_back(wgpu::VertexAttribute{
          .format = wgpu::VertexFormat::Float32x3,
          .offset = gxc::kVertexTangentOffset,
+@@ -457,8 +782,8 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
+     });
+   }
+   const wgpu::VertexBufferLayout vertexLayout{
+-      .arrayStride = gxc::kVertexStrideBytes,
+       .stepMode = wgpu::VertexStepMode::Vertex,
++      .arrayStride = gxc::kVertexStrideBytes,
+       .attributeCount = attributes.size(),
+       .attributes = attributes.data(),
+   };
 @@ -466,7 +791,7 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
    const bool depthCompare = key.depth_test != 0;
    const wgpu::DepthStencilState depthStencil{
@@ -7846,8 +7350,8 @@ index 71136b9..a5b9acb 100644
      }
    }
 +  return shift;
-+}
-+
+ }
+ 
 +// DOL_GXCORE_UV2_LOG=1: print each texture a draw samples through texture
 +// coordinates from the second UV set (TEX1) once, with Dolphin's name hash.
 +// In Eternal Darkness those are the rooms' baked light maps, for making HD
@@ -7865,8 +7369,8 @@ index 71136b9..a5b9acb 100644
 +      return true;
 +  }
 +  return false;
- }
- 
++}
++
 +void log_uv2(const gxc::DrawPlan& plan, uint32_t texmap) {
 +  static const bool on = std::getenv("DOL_GXCORE_UV2_LOG") != nullptr;
 +  if (!on || !samples_uv2(plan.pipeline.shader, texmap))
@@ -9143,669 +8647,6 @@ index 0a23a3f..1b24ff5 100644
  // U8 dst-alpha: pipelines created with use_dst_alpha while DualSourceBlending
  // was unavailable (single-source SrcAlpha fallback). Zero when feature present.
  unsigned long long dst_alpha_fallback_count() noexcept;
-diff --git a/graphics/aurora/lib/gfx/interp.cpp b/graphics/aurora/lib/gfx/interp.cpp
-new file mode 100644
-index 0000000..96160e0
---- /dev/null
-+++ b/graphics/aurora/lib/gfx/interp.cpp
-@@ -0,0 +1,584 @@
-+#include "interp.hpp"
-+
-+#include <gxruntime/gxcore/shader.hpp>
-+
-+#include <absl/container/flat_hash_map.h>
-+#include <xxhash.h>
-+
-+#include <algorithm>
-+#include <array>
-+#include <cmath>
-+#include <cstring>
-+#include <utility>
-+
-+namespace aurora::gfx::interp {
-+namespace {
-+namespace gxc = gxruntime::gxcore;
-+using Vs = gxc::VertexShaderConstants;
-+using Xf = gxc::VertexSharedConstants;
-+
-+struct Draw {
-+  uint64_t key;   // pipeline, textures, vertex count and the first vertices
-+  uint64_t loose; // the same without the vertices
-+  uint32_t vs;    // VertexShaderConstants offset in the frame's uniforms
-+  uint32_t xf;    // VertexSharedConstants offset
-+  bool screenWide = false; // photo mode: an orthographic draw over (nearly) the whole screen
-+  bool addsLight = false;  // photo mode: blended onto the screen with dst factor One (a lens flare)
-+  // Photo mode, for its log (ED_PHOTO_LOG): an orthographic draw's blend
-+  // (enable, src, dst), texture, vertex count and where it lands on screen.
-+  uint8_t blend[3]{};
-+  uint32_t tex = 0, verts = 0;
-+  float box[4]{};
-+};
-+
-+struct Frame {
-+  std::vector<uint8_t> uniforms; // a copy of what the frame uploaded, at the same offsets
-+  std::vector<Draw> draws;
-+};
-+
-+// What to blend of a matched draw's vertex constants: bit 0 the position and
-+// normal matrix, bit 1 the projection, bit 2 + g texgen g's matrix.
-+struct VsPair {
-+  uint32_t cur, prev, mask;
-+};
-+// ... and of its XF block: position matrices (bit per matrix), texture
-+// matrices, post-transform matrices (bit per three rows) and lights.
-+struct XfPair {
-+  uint32_t cur, prev;
-+  uint32_t pos = 0, tex = 0, post = 0, lights = 0;
-+};
-+
-+bool g_wanted = false;
-+bool g_photo = false;     // photo mode: frames kept to be held (set_photo)
-+Frame g_photoFrame;       // the held frame's draws and uniforms
-+bool g_recording = false;
-+bool g_havePrev = false;
-+Frame g_frames[2];
-+int g_cur = 0;
-+Stats g_stats;
-+std::vector<std::shared_ptr<std::vector<uint8_t>>> g_pool;
-+
-+constexpr uint32_t kTexGens = gxc::kMaxTexGens;
-+
-+bool same(const float* a, const float* b, size_t n) { return std::memcmp(a, b, n * sizeof(float)) == 0; }
-+
-+void lerp(float* out, const float* a, const float* b, size_t n, float t) {
-+  for (size_t i = 0; i < n; ++i)
-+    out[i] = a[i] + (b[i] - a[i]) * t;
-+}
-+
-+// A position matrix (three rows of four) that moved little enough in one game
-+// frame to blend: its rotation and scale by under about 20 degrees, and its
-+// translation by under half its distance from the camera. A draw matched by
-+// state alone (strict) must be closer still, so two different objects that
-+// share a model are never blended into each other. False on NaN.
-+bool close_pos(const float (*a)[4], const float (*b)[4], bool strict) {
-+  float scale = 0.f, rot = 0.f;
-+  for (int r = 0; r < 3; ++r)
-+    for (int c = 0; c < 3; ++c) {
-+      scale = std::max({scale, std::fabs(a[r][c]), std::fabs(b[r][c])});
-+      rot = std::max(rot, std::fabs(a[r][c] - b[r][c]));
-+    }
-+  if (!(rot <= (strict ? 0.15f : 0.35f) * scale))
-+    return false;
-+  float da = 0.f, db = 0.f, dd = 0.f;
-+  for (int r = 0; r < 3; ++r) {
-+    da += a[r][3] * a[r][3];
-+    db += b[r][3] * b[r][3];
-+    dd += (a[r][3] - b[r][3]) * (a[r][3] - b[r][3]);
-+  }
-+  return dd <= (strict ? 0.04f : 0.25f) * std::max(da, db) + 1e-6f;
-+}
-+
-+// Texture, projection and post matrices: blend unless they jumped (a scroll
-+// wrapping round, a new projection). False on NaN.
-+bool close_rows(const float (*a)[4], const float (*b)[4], int rows) {
-+  float scale = 1.f, diff = 0.f;
-+  for (int r = 0; r < rows; ++r)
-+    for (int c = 0; c < 4; ++c) {
-+      scale = std::max({scale, std::fabs(a[r][c]), std::fabs(b[r][c])});
-+      diff = std::max(diff, std::fabs(a[r][c] - b[r][c]));
-+    }
-+  return diff <= 0.25f * scale;
-+}
-+
-+// A light's position or direction (xyz).
-+bool close_vec(const float* a, const float* b) {
-+  float da = 0.f, db = 0.f, dd = 0.f;
-+  for (int i = 0; i < 3; ++i) {
-+    da += a[i] * a[i];
-+    db += b[i] * b[i];
-+    dd += (a[i] - b[i]) * (a[i] - b[i]);
-+  }
-+  return dd <= 0.25f * std::max(da, db) + 1e-6f;
-+}
-+
-+const Vs& vs_at(const std::vector<uint8_t>& u, uint32_t offset) {
-+  return *reinterpret_cast<const Vs*>(u.data() + offset);
-+}
-+const Xf& xf_at(const std::vector<uint8_t>& u, uint32_t offset) {
-+  return *reinterpret_cast<const Xf*>(u.data() + offset);
-+}
-+
-+// The k-th of the previous frame's draws with this key, or -1.
-+int32_t nth_with(const std::vector<std::pair<uint64_t, uint32_t>>& sorted, uint64_t key, uint32_t nth) {
-+  const auto lo = std::lower_bound(sorted.begin(), sorted.end(), std::pair<uint64_t, uint32_t>{key, 0u});
-+  if (static_cast<size_t>(sorted.end() - lo) <= nth)
-+    return -1;
-+  const auto it = lo + nth;
-+  return it->first == key ? static_cast<int32_t>(it->second) : -1;
-+}
-+
-+std::shared_ptr<std::vector<uint8_t>> pooled_buffer(size_t size) {
-+  for (auto& buf : g_pool)
-+    if (buf.use_count() == 1) {
-+      buf->resize(size);
-+      return buf;
-+    }
-+  auto buf = std::make_shared<std::vector<uint8_t>>(size);
-+  if (g_pool.size() < 8)
-+    g_pool.push_back(buf);
-+  return buf;
-+}
-+} // namespace
-+
-+void set_wanted(bool on) noexcept { g_wanted = on; }
-+bool recording() noexcept { return g_recording; }
-+
-+void begin_frame() noexcept {
-+  // The frame just ended was kept: it is the one to blend from now.
-+  g_havePrev = g_recording;
-+  if (g_recording)
-+    g_cur ^= 1;
-+  g_recording = g_wanted || g_photo;
-+  Frame& f = g_frames[g_cur];
-+  f.uniforms.clear();
-+  f.draws.clear();
-+  if (!g_recording) {
-+    g_havePrev = false;
-+    for (Frame& frame : g_frames) {
-+      frame.uniforms.shrink_to_fit();
-+      frame.draws.shrink_to_fit();
-+    }
-+    g_pool.clear();
-+  }
-+}
-+
-+void note_uniform(uint32_t offset, const uint8_t* data, size_t length) noexcept {
-+  if (!g_recording || length == 0)
-+    return;
-+  auto& u = g_frames[g_cur].uniforms;
-+  const size_t end = static_cast<size_t>(offset) + length;
-+  if (u.size() < end)
-+    u.resize(end);
-+  std::memcpy(u.data() + offset, data, length);
-+}
-+
-+void note_draw(const gxc::DrawPlan& plan, uint32_t vsOffset, uint32_t xfOffset) noexcept {
-+  if (!g_recording)
-+    return;
-+  auto& draws = g_frames[g_cur].draws;
-+  // Photo mode: a draw that adds light (a lens flare, a glint) is the scene's,
-+  // even in 2D: kept in a photo that leaves the HUD out.
-+  const auto& k = plan.pipeline;
-+  const bool addsLight = g_photo && k.blend_enable != 0 && k.blend_subtract == 0 && k.logic_op_enable == 0 &&
-+                         static_cast<gxc::DstBlendFactor>(k.dst_factor) == gxc::DstBlendFactor::One;
-+  // Draws that share the previous draw's uniforms change nothing to blend.
-+  // (Photo mode keeps every one: the HUD and a lens flare can share theirs.)
-+  if (!g_photo && !draws.empty() && draws.back().vs == vsOffset && draws.back().xf == xfOffset)
-+    return;
-+  uint32_t id[14]{};
-+  std::memcpy(id, &plan.pipeline_hash, sizeof plan.pipeline_hash);
-+  id[2] = plan.vertex_count;
-+  id[3] = plan.texmap_mask;
-+  id[4] = plan.has_texture ? plan.tex_address : 0u;
-+  id[5] = plan.has_texture ? plan.tex_format : 0u;
-+  for (uint32_t t = 0; t < 8u; ++t)
-+    if ((plan.texmap_mask >> t) & 1u)
-+      id[6 + t] = plan.textures[t].address;
-+  const uint64_t loose = XXH3_64bits(id, sizeof id);
-+  // The first vertices' positions and matrix indices, in object space: the
-+  // same each frame for a model the GPU moves, new for geometry the game
-+  // builds each frame (which only matches loosely).
-+  float first[6][4]{};
-+  const size_t n = std::min<size_t>({6u, plan.vertex_count, plan.vertices.size() / gxc::kVertexFloats});
-+  for (size_t i = 0; i < n; ++i)
-+    std::memcpy(first[i], &plan.vertices[i * gxc::kVertexFloats], sizeof first[i]);
-+  const uint64_t key = XXH3_64bits_withSeed(first, n * sizeof first[0], loose);
-+  // Photo mode: where an orthographic draw's first vertices land on screen.
-+  // One over the whole screen (a fade, a blur, a copy of the frame drawn
-+  // back) stays; smaller ones (text, the HUD) are left out of the photo,
-+  // unless they add light (addsLight above).
-+  bool screenWide = false;
-+  const auto& vc = plan.constants;
-+  if (g_photo && vc.projection[3][3] == 1.f && n > 0) {
-+    float lo[2]{1e9f, 1e9f}, hi[2]{-1e9f, -1e9f};
-+    for (size_t i = 0; i < n; ++i) {
-+      const float(*m)[4] = vc.posnormalmatrix;
-+      if (plan.pipeline.shader.has_pos_mtx_idx != 0 && plan.shared_constants != nullptr) {
-+        uint32_t row = 0;
-+        std::memcpy(&row, &first[i][3], sizeof row);
-+        if (row <= 61u)
-+          m = &plan.shared_constants->transformmatrices[row];
-+      }
-+      const float v[4]{first[i][0], first[i][1], first[i][2], 1.f};
-+      float view[4]{0.f, 0.f, 0.f, 1.f};
-+      for (int r = 0; r < 3; ++r)
-+        view[r] = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2] + m[r][3];
-+      for (int a = 0; a < 2; ++a) {
-+        const float c = vc.projection[a][0] * view[0] + vc.projection[a][1] * view[1] +
-+                        vc.projection[a][2] * view[2] + vc.projection[a][3];
-+        lo[a] = std::min(lo[a], c);
-+        hi[a] = std::max(hi[a], c);
-+      }
-+    }
-+    screenWide = hi[0] - lo[0] >= 1.8f && hi[1] - lo[1] >= 1.8f;
-+    Draw draw{key, loose, vsOffset, xfOffset, screenWide, addsLight};
-+    draw.blend[0] = k.blend_enable;
-+    draw.blend[1] = k.src_factor;
-+    draw.blend[2] = k.dst_factor;
-+    draw.tex = plan.has_texture ? plan.tex_address : 0u;
-+    draw.verts = plan.vertex_count;
-+    draw.box[0] = lo[0], draw.box[1] = lo[1], draw.box[2] = hi[0], draw.box[3] = hi[1];
-+    draws.push_back(draw);
-+    return;
-+  }
-+  draws.push_back(Draw{key, loose, vsOffset, xfOffset, screenWide, addsLight});
-+}
-+
-+Result build(const float* phases, size_t count, size_t uniformSize, std::vector<Uniforms>& out) {
-+  out.clear();
-+  Stats stats;
-+  Frame& cur = g_frames[g_cur];
-+  const Frame& prev = g_frames[g_cur ^ 1];
-+  const size_t size = (uniformSize + 3u) & ~size_t{3u};
-+  if (!g_recording || !g_havePrev || count == 0) {
-+    g_stats = stats;
-+    return stats.result;
-+  }
-+  if (cur.uniforms.size() < size)
-+    cur.uniforms.resize(size);
-+  stats.draws = static_cast<uint32_t>(cur.draws.size());
-+
-+  // Match each draw to the previous frame's: the k-th draw with a key to the
-+  // k-th one there (the game draws its scene in the same order each frame),
-+  // first by geometry, then by state alone for what is left.
-+  static std::vector<std::pair<uint64_t, uint32_t>> byKey, byLoose;
-+  static absl::flat_hash_map<uint64_t, uint32_t> seenKey, seenLoose;
-+  static std::vector<uint8_t> used;
-+  static std::vector<int32_t> match;
-+  static std::vector<uint32_t> looseNth;
-+  byKey.clear();
-+  byLoose.clear();
-+  for (uint32_t i = 0; i < prev.draws.size(); ++i) {
-+    byKey.emplace_back(prev.draws[i].key, i);
-+    byLoose.emplace_back(prev.draws[i].loose, i);
-+  }
-+  std::sort(byKey.begin(), byKey.end());
-+  std::sort(byLoose.begin(), byLoose.end());
-+  seenKey.clear();
-+  seenLoose.clear();
-+  used.assign(prev.draws.size(), 0);
-+  match.assign(cur.draws.size(), -1);
-+  looseNth.resize(cur.draws.size());
-+  for (size_t i = 0; i < cur.draws.size(); ++i) {
-+    const Draw& c = cur.draws[i];
-+    looseNth[i] = seenLoose[c.loose]++;
-+    const int32_t p = nth_with(byKey, c.key, seenKey[c.key]++);
-+    if (p >= 0 && used[p] == 0) {
-+      match[i] = p;
-+      used[p] = 1;
-+      ++stats.matched;
-+    }
-+  }
-+  static std::vector<uint8_t> strict;
-+  strict.assign(cur.draws.size(), 0);
-+  for (size_t i = 0; i < cur.draws.size(); ++i) {
-+    if (match[i] >= 0)
-+      continue;
-+    const int32_t p = nth_with(byLoose, cur.draws[i].loose, looseNth[i]);
-+    if (p >= 0 && used[p] == 0) {
-+      match[i] = p;
-+      used[p] = 1;
-+      strict[i] = 1;
-+      ++stats.loose;
-+    }
-+  }
-+
-+  // What to blend of each pair, and whether the camera cut.
-+  static std::vector<VsPair> vsPairs;
-+  static std::vector<XfPair> xfPairs;
-+  static absl::flat_hash_map<uint32_t, uint32_t> vsSeen, xfSeen;
-+  vsPairs.clear();
-+  xfPairs.clear();
-+  vsSeen.clear();
-+  xfSeen.clear();
-+  for (size_t i = 0; i < cur.draws.size(); ++i) {
-+    if (match[i] < 0)
-+      continue;
-+    const Draw& c = cur.draws[i];
-+    const Draw& p = prev.draws[match[i]];
-+    const bool tight = strict[i] != 0;
-+    if (c.vs + sizeof(Vs) <= cur.uniforms.size() && p.vs + sizeof(Vs) <= prev.uniforms.size() &&
-+        vsSeen.emplace(c.vs, p.vs).second) {
-+      const Vs& a = vs_at(prev.uniforms, p.vs);
-+      const Vs& b = vs_at(cur.uniforms, c.vs);
-+      uint32_t mask = 0;
-+      if (!same(a.posnormalmatrix[0], b.posnormalmatrix[0], 12)) {
-+        ++stats.moved;
-+        if (close_pos(a.posnormalmatrix, b.posnormalmatrix, tight))
-+          mask |= 1u;
-+        else
-+          ++stats.jumped;
-+      }
-+      if (!same(a.projection[0], b.projection[0], 16) && a.projection[3][2] == b.projection[3][2] &&
-+          a.projection[3][3] == b.projection[3][3] && close_rows(a.projection, b.projection, 4))
-+        mask |= 2u;
-+      for (uint32_t g = 0; g < kTexGens; ++g)
-+        if (!same(a.texmatrices[3 * g], b.texmatrices[3 * g], 12) &&
-+            close_rows(&a.texmatrices[3 * g], &b.texmatrices[3 * g], 3))
-+          mask |= 4u << g;
-+      if (mask != 0)
-+        vsPairs.push_back(VsPair{c.vs, p.vs, mask});
-+    }
-+    if (c.xf + sizeof(Xf) <= cur.uniforms.size() && p.xf + sizeof(Xf) <= prev.uniforms.size() &&
-+        xfSeen.emplace(c.xf, p.xf).second) {
-+      const Xf& a = xf_at(prev.uniforms, p.xf);
-+      const Xf& b = xf_at(cur.uniforms, c.xf);
-+      if (std::memcmp(&a, &b, sizeof(Xf)) == 0)
-+        continue;
-+      XfPair pair{c.xf, p.xf};
-+      for (uint32_t m = 0; m < 10u; ++m) {
-+        const float(*ra)[4] = &a.transformmatrices[3 * m];
-+        const float(*rb)[4] = &b.transformmatrices[3 * m];
-+        if (same(ra[0], rb[0], 12))
-+          continue;
-+        ++stats.moved;
-+        if (close_pos(ra, rb, tight))
-+          pair.pos |= 1u << m;
-+        else
-+          ++stats.jumped;
-+      }
-+      for (uint32_t k = 0; k < 11u; ++k) {
-+        const uint32_t row = 30u + 3u * k;
-+        if (!same(a.transformmatrices[row], b.transformmatrices[row], 12) &&
-+            close_rows(&a.transformmatrices[row], &b.transformmatrices[row], 3))
-+          pair.tex |= 1u << k;
-+      }
-+      for (uint32_t k = 0; k < 22u; ++k) {
-+        const uint32_t row = 3u * k;
-+        const int rows = std::min(3, 64 - static_cast<int>(row));
-+        if (!same(a.posttransformmatrices[row], b.posttransformmatrices[row], rows * 4u) &&
-+            close_rows(&a.posttransformmatrices[row], &b.posttransformmatrices[row], rows))
-+          pair.post |= 1u << k;
-+      }
-+      for (uint32_t l = 0; l < 8u; ++l) {
-+        const auto& la = a.lights[l];
-+        const auto& lb = b.lights[l];
-+        if ((!same(la.pos, lb.pos, 3) || !same(la.dir, lb.dir, 3)) && close_vec(la.pos, lb.pos) &&
-+            close_vec(la.dir, lb.dir))
-+          pair.lights |= 1u << l;
-+      }
-+      if ((pair.pos | pair.tex | pair.post | pair.lights) != 0)
-+        xfPairs.push_back(pair);
-+    }
-+  }
-+
-+  if (stats.matched + stats.loose == 0 && !cur.draws.empty())
-+    stats.result = Result::Cut;
-+  else if (stats.jumped >= 4 && stats.jumped * 2 >= stats.moved)
-+    stats.result = Result::Cut;
-+  else if (vsPairs.empty() && xfPairs.empty())
-+    stats.result = Result::Still;
-+  else
-+    stats.result = Result::Blend;
-+  g_stats = stats;
-+  if (stats.result != Result::Blend)
-+    return stats.result;
-+
-+  for (size_t n = 0; n < count; ++n) {
-+    const float t = std::clamp(phases[n], 0.f, 1.f);
-+    auto buf = pooled_buffer(size);
-+    std::memcpy(buf->data(), cur.uniforms.data(), size);
-+    for (const VsPair& pair : vsPairs) {
-+      Vs& o = *reinterpret_cast<Vs*>(buf->data() + pair.cur);
-+      const Vs& a = vs_at(prev.uniforms, pair.prev);
-+      const Vs& b = vs_at(cur.uniforms, pair.cur);
-+      if (pair.mask & 1u)
-+        lerp(o.posnormalmatrix[0], a.posnormalmatrix[0], b.posnormalmatrix[0], 24, t);
-+      if (pair.mask & 2u)
-+        lerp(o.projection[0], a.projection[0], b.projection[0], 16, t);
-+      for (uint32_t g = 0; g < kTexGens; ++g)
-+        if (pair.mask & (4u << g))
-+          lerp(o.texmatrices[3 * g], a.texmatrices[3 * g], b.texmatrices[3 * g], 12, t);
-+    }
-+    for (const XfPair& pair : xfPairs) {
-+      Xf& o = *reinterpret_cast<Xf*>(buf->data() + pair.cur);
-+      const Xf& a = xf_at(prev.uniforms, pair.prev);
-+      const Xf& b = xf_at(cur.uniforms, pair.cur);
-+      for (uint32_t m = 0; m < 10u; ++m)
-+        if (pair.pos & (1u << m))
-+          lerp(o.transformmatrices[3 * m], a.transformmatrices[3 * m], b.transformmatrices[3 * m], 12, t);
-+      for (uint32_t k = 0; k < 11u; ++k)
-+        if (pair.tex & (1u << k)) {
-+          const uint32_t row = 30u + 3u * k;
-+          lerp(o.transformmatrices[row], a.transformmatrices[row], b.transformmatrices[row], 12, t);
-+        }
-+      for (uint32_t k = 0; k < 22u; ++k)
-+        if (pair.post & (1u << k)) {
-+          const uint32_t row = 3u * k;
-+          const size_t rows = std::min<size_t>(3u, 64u - row);
-+          lerp(o.posttransformmatrices[row], a.posttransformmatrices[row], b.posttransformmatrices[row], rows * 4u,
-+               t);
-+        }
-+      for (uint32_t l = 0; l < 8u; ++l)
-+        if (pair.lights & (1u << l)) {
-+          lerp(o.lights[l].pos, a.lights[l].pos, b.lights[l].pos, 3, t);
-+          lerp(o.lights[l].dir, a.lights[l].dir, b.lights[l].dir, 3, t);
-+        }
-+    }
-+    out.push_back(std::move(buf));
-+  }
-+  return Result::Blend;
-+}
-+
-+Stats last_stats() noexcept { return g_stats; }
-+// ---- Photo mode ------------------------------------------------------------
-+
-+void set_photo(bool on) noexcept {
-+  g_photo = on;
-+  if (!on) {
-+    g_photoFrame.uniforms.clear();
-+    g_photoFrame.uniforms.shrink_to_fit();
-+    g_photoFrame.draws.clear();
-+    g_photoFrame.draws.shrink_to_fit();
-+  }
-+}
-+
-+bool photo_capture() noexcept {
-+  if (!g_photo || !g_recording)
-+    return false;
-+  g_photoFrame = g_frames[g_cur];
-+  static const bool log = std::getenv("ED_PHOTO_LOG") != nullptr;
-+  if (log) {
-+    int n = 0;
-+    for (const Draw& d : g_photoFrame.draws) {
-+      if (d.vs + sizeof(Vs) > g_photoFrame.uniforms.size())
-+        continue;
-+      const Vs& v = vs_at(g_photoFrame.uniforms, d.vs);
-+      if (v.projection[3][3] != 1.f)
-+        continue;
-+      std::fprintf(stderr,
-+                   "[photo] 2D draw %d: vs %u blend %u src %u dst %u tex %08x verts %u at %.2f,%.2f..%.2f,%.2f%s%s\n",
-+                   n++, d.vs, d.blend[0], d.blend[1], d.blend[2], d.tex, d.verts, d.box[0], d.box[1], d.box[2],
-+                   d.box[3], d.screenWide ? " (whole screen)" : "", d.addsLight ? " (adds light)" : "");
-+    }
-+  }
-+  return !g_photoFrame.draws.empty();
-+}
-+
-+Uniforms photo_build(size_t uniformSize, PhotoProjection fn, const void* user, bool hideHud, PhotoFlare flare) {
-+  const Frame& f = g_photoFrame;
-+  const size_t size = (uniformSize + 3u) & ~size_t{3u};
-+  auto buf = pooled_buffer(size);
-+  std::memset(buf->data(), 0, size);
-+  std::memcpy(buf->data(), f.uniforms.data(), std::min(size, f.uniforms.size()));
-+  // A uniform block several draws share (identical constants are stored
-+  // once) is the HUD's only when every draw using it is.
-+  absl::flat_hash_map<uint32_t, bool> hud;
-+  absl::flat_hash_map<uint32_t, std::vector<std::pair<float, float>>> sprites;  // their middles on screen
-+  for (const Draw& d : f.draws) {
-+    if (d.vs + sizeof(Vs) > f.uniforms.size() || d.vs + sizeof(Vs) > size)
-+      continue;
-+    const Vs& src = vs_at(f.uniforms, d.vs);
-+    const bool isHud = src.projection[3][3] == 1.f && !d.screenWide && !d.addsLight;
-+    const auto [it, added] = hud.try_emplace(d.vs, isHud);
-+    if (!added)
-+      it->second = it->second && isHud;
-+    if (isHud)
-+      sprites[d.vs].emplace_back((d.box[0] + d.box[2]) * 0.5f, (d.box[1] + d.box[3]) * 0.5f);
-+  }
-+  // The scene's projection: the first perspective draw's.
-+  const float(*scene)[4] = nullptr;
-+  for (const Draw& d : f.draws) {
-+    if (d.vs + sizeof(Vs) > f.uniforms.size())
-+      continue;
-+    const Vs& v = vs_at(f.uniforms, d.vs);
-+    if (v.projection[3][2] == -1.f && v.projection[3][3] == 0.f) {
-+      scene = v.projection;
-+      break;
-+    }
-+  }
-+  // A lens flare: three or more sprites in a line through the middle of the
-+  // screen, at multiples of where the light is. The scene's: kept, and moved
-+  // with the camera: one turn and stretch of the screen about its middle
-+  // takes the light to where the photo's camera sees it, and every sprite on
-+  // the line with it (the light: where most sprites sit on each other).
-+  absl::flat_hash_map<uint32_t, std::array<float, 4>> flares;  // the 2x2 map, or hidden (all 0)
-+  for (auto& [offset, middles] : sprites) {
-+    if (middles.size() < 3)
-+      continue;
-+    std::pair<float, float> far{0.f, 0.f};
-+    for (const auto& m : middles)
-+      if (m.first * m.first + m.second * m.second > far.first * far.first + far.second * far.second)
-+        far = m;
-+    const float len = std::sqrt(far.first * far.first + far.second * far.second);
-+    if (len < 0.2f)
-+      continue;
-+    bool line = true;
-+    for (const auto& m : middles)
-+      line = line && std::fabs(m.first * far.second - m.second * far.first) / len < 0.08f;
-+    if (!line)
-+      continue;
-+    hud[offset] = false;
-+    if (flare == nullptr || scene == nullptr)
-+      continue;
-+    std::pair<float, float> light = far;
-+    int most = 0;
-+    for (const auto& a : middles) {
-+      int n = 0;
-+      for (const auto& b : middles)
-+        n += std::fabs(a.first - b.first) < 0.03f && std::fabs(a.second - b.second) < 0.03f ? 1 : 0;
-+      if (n > most) {
-+        most = n;
-+        light = a;
-+      }
-+    }
-+    const float at[2]{light.first, light.second};
-+    float m[2][2];
-+    flares[offset] = flare(at, scene, m, user) ? std::array<float, 4>{m[0][0], m[0][1], m[1][0], m[1][1]}
-+                                               : std::array<float, 4>{0.f, 0.f, 0.f, 0.f};
-+  }
-+  for (const auto& [offset, isHud] : hud) {
-+    const Vs& src = vs_at(f.uniforms, offset);
-+    Vs& dst = *reinterpret_cast<Vs*>(buf->data() + offset);
-+    if (src.projection[3][2] == -1.f && src.projection[3][3] == 0.f) {
-+      float out[4][4];
-+      fn(src.projection, out, user);
-+      std::memcpy(dst.projection, out, sizeof out);
-+    } else if (const auto fl = flares.find(offset); fl != flares.end()) {
-+      const auto& m = fl->second;
-+      float out[4][4];
-+      std::memcpy(out, src.projection, sizeof out);
-+      if (m[0] == 0.f && m[1] == 0.f && m[2] == 0.f && m[3] == 0.f) {
-+        std::memset(out, 0, sizeof out);
-+        out[0][3] = 2.f;
-+        out[3][3] = 1.f;
-+      } else {
-+        for (int j = 0; j < 4; ++j) {
-+          out[0][j] = m[0] * src.projection[0][j] + m[1] * src.projection[1][j];
-+          out[1][j] = m[2] * src.projection[0][j] + m[3] * src.projection[1][j];
-+        }
-+      }
-+      std::memcpy(dst.projection, out, sizeof out);
-+    } else if (hideHud && isHud) {
-+      // Off the screen: every vertex at x = 2.
-+      float out[4][4]{};
-+      out[0][3] = 2.f;
-+      out[3][3] = 1.f;
-+      std::memcpy(dst.projection, out, sizeof out);
-+    }
-+  }
-+  return buf;
-+}
-+} // namespace aurora::gfx::interp
-diff --git a/graphics/aurora/lib/gfx/interp.hpp b/graphics/aurora/lib/gfx/interp.hpp
-new file mode 100644
-index 0000000..4006204
---- /dev/null
-+++ b/graphics/aurora/lib/gfx/interp.hpp
-@@ -0,0 +1,67 @@
-+#pragma once
-+
-+// GXRuntime recomp patch: frame interpolation. When the screen refreshes
-+// faster than the game draws (120 Hz against its 60), the frames in between
-+// replay the game frame's own draw packet with each draw's matrices blended
-+// from the previous frame's (common.cpp end_frame). This part keeps each
-+// frame's draws and uniforms, matches the draws of one frame to the last's,
-+// and builds the blended uniform buffers.
-+
-+#include <cstddef>
-+#include <cstdint>
-+#include <memory>
-+#include <vector>
-+
-+namespace gxruntime::gxcore {
-+struct DrawPlan;
-+} // namespace gxruntime::gxcore
-+
-+namespace aurora::gfx::interp {
-+using Uniforms = std::shared_ptr<const std::vector<uint8_t>>;
-+
-+// On while frames in between are wanted; takes effect at the next frame.
-+void set_wanted(bool on) noexcept;
-+// This frame's draws and uniforms are being kept (decided at begin_frame).
-+bool recording() noexcept;
-+
-+// Render thread: a new frame, a uniform upload (its offset in the frame's
-+// uniform buffer) and a draw's vertex and shared uniform offsets.
-+void begin_frame() noexcept;
-+void note_uniform(uint32_t offset, const uint8_t* data, size_t length) noexcept;
-+void note_draw(const gxruntime::gxcore::DrawPlan& plan, uint32_t vsOffset, uint32_t xfOffset) noexcept;
-+
-+enum class Result : uint8_t {
-+  Blend,       // the buffers are built
-+  Still,       // nothing moved: the frames in between would be this one
-+  Cut,         // the camera jumped: blending would smear two shots together
-+  NoReference, // no previous frame to blend from
-+};
-+// One buffer per phase in (0, 1): this frame's uniforms (uniformSize bytes)
-+// with every matched draw's matrices at t between the previous frame (0) and
-+// this one (1). Anything but Blend leaves `out` empty: show this frame.
-+Result build(const float* phases, size_t count, size_t uniformSize, std::vector<Uniforms>& out);
-+
-+struct Stats {
-+  uint32_t draws = 0;   // this frame's draws with uniforms of their own
-+  uint32_t matched = 0; // found in the previous frame by geometry
-+  uint32_t loose = 0;   // found by state alone (geometry built each frame)
-+  uint32_t moved = 0;   // whose position matrix changed
-+  uint32_t jumped = 0;  // ... by too much to blend
-+  Result result = Result::NoReference;
-+};
-+Stats last_stats() noexcept;
-+
-+// Photo mode: frames are kept while on (as for frames in between); the frame
-+// just ended is taken as the held one (photo_capture, false without draws);
-+// its uniforms are rebuilt for a free camera: every perspective draw's
-+// projection through fn (in: the game's, out: the photo's), the HUD (small
-+// orthographic draws) moved off the screen when hideHud.
-+using PhotoProjection = void (*)(const float in[4][4], float out[4][4], const void* user);
-+// A lens flare's light at `light` on the game's screen (-1..1), seen through
-+// the scene's projection: the 2x2 map of the screen that takes it to where
-+// the photo sees it; false when it is out of sight (the flare left out).
-+using PhotoFlare = bool (*)(const float light[2], const float scene[4][4], float m[2][2], const void* user);
-+void set_photo(bool on) noexcept;
-+bool photo_capture() noexcept;
-+Uniforms photo_build(size_t uniformSize, PhotoProjection fn, const void* user, bool hideHud, PhotoFlare flare);
-+} // namespace aurora::gfx::interp
 diff --git a/graphics/aurora/lib/gfx/pipeline_cache.cpp b/graphics/aurora/lib/gfx/pipeline_cache.cpp
 index 822a560..16ff80d 100644
 --- a/graphics/aurora/lib/gfx/pipeline_cache.cpp
@@ -10131,391 +8972,6 @@ index a0f32a7..8ee9ad3 100644
 +// GXRuntime recomp patch (photo mode): rows of 8-bit RGB as a PNG file.
 +bool save_png_rgb(const std::filesystem::path& path, const uint8_t* rgb, uint32_t width, uint32_t height) noexcept;
  }
-diff --git a/graphics/aurora/lib/gfx/ssao.cpp b/graphics/aurora/lib/gfx/ssao.cpp
-new file mode 100644
-index 0000000..14cfeef
---- /dev/null
-+++ b/graphics/aurora/lib/gfx/ssao.cpp
-@@ -0,0 +1,338 @@
-+#include "ssao.hpp"
-+
-+#include "../webgpu/gpu_prof.hpp"
-+
-+#include <array>
-+#include <atomic>
-+#include <cstdlib>
-+#include <string>
-+
-+namespace aurora::gfx::ssao {
-+namespace {
-+using webgpu::g_device;
-+using webgpu::g_queue;
-+
-+constexpr auto kAoFormat = wgpu::TextureFormat::R16Float;
-+
-+// DEPTH_TYPE: texture_depth_2d, or _multisampled_2d with MSAA (textureLoad's
-+// third argument is then the sample, 0).
-+constexpr const char* kShader = R"(
-+struct Params { proj: vec4f, depth: vec4f, vp: vec4f, misc: vec4f, size: vec4f };
-+@group(0) @binding(0) var depthTex: DEPTH_TYPE;
-+@group(0) @binding(1) var aoTex: texture_2d<f32>;
-+@group(0) @binding(2) var samp: sampler;
-+@group(0) @binding(3) var<uniform> P: Params;
-+@group(0) @binding(4) var colorTex: texture_2d<f32>;
-+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
-+@vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
-+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-+  var o: VOut;
-+  o.pos = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-+  o.uv = p;
-+  return o;
-+}
-+fn depth_at(p: vec2i) -> f32 {
-+  let q = clamp(p, vec2i(0), vec2i(P.size.xy) - vec2i(1));
-+  return textureLoad(depthTex, q, 0);
-+}
-+// Reversed Z: the cleared far plane is 0 (sky, no occlusion).
-+fn view_z(d: f32) -> f32 {
-+  let n = (d - P.depth.z) / (P.depth.w - P.depth.z);
-+  return P.depth.y / (n - P.depth.x);
-+}
-+fn view_pos(p: vec2f, d: f32) -> vec3f {
-+  let z = view_z(d);
-+  let nx = (p.x - P.vp.x) / P.vp.z * 2.0 - 1.0;
-+  let ny = 1.0 - (p.y - P.vp.y) / P.vp.w * 2.0;
-+  return vec3f(-z * (nx + P.proj.y) / P.proj.x, -z * (ny + P.proj.w) / P.proj.z, z);
-+}
-+fn to_pixel(v: vec3f) -> vec2f {
-+  let nx = -v.x * P.proj.x / v.z - P.proj.y;
-+  let ny = -v.y * P.proj.z / v.z - P.proj.w;
-+  return vec2f(P.vp.x + (nx + 1.0) * 0.5 * P.vp.z, P.vp.y + (1.0 - ny) * 0.5 * P.vp.w);
-+}
-+fn pos_at(p: vec2i) -> vec3f { return view_pos(vec2f(p) + vec2f(0.5), depth_at(p)); }
-+
-+// misc = (radius, strength, blur x, blur y)
-+@fragment fn ao(in: VOut) -> @location(0) vec4f {
-+  let px = vec2i(in.pos.xy) * 2;
-+  let d = depth_at(px);
-+  if (d <= 1e-7) { return vec4f(1.0); }
-+  let c = pos_at(px);
-+  let r = pos_at(px + vec2i(2, 0));
-+  let l = pos_at(px - vec2i(2, 0));
-+  let u = pos_at(px - vec2i(0, 2));
-+  let dn = pos_at(px + vec2i(0, 2));
-+  // The neighbour on the same surface (the smaller step in depth).
-+  let dx = select(c - l, r - c, abs(r.z - c.z) < abs(c.z - l.z));
-+  let dy = select(c - u, dn - c, abs(dn.z - c.z) < abs(c.z - u.z));
-+  var n = normalize(cross(dx, dy));
-+  if (dot(n, -c) < 0.0) { n = -n; }
-+  let noise = fract(52.9829189 * fract(dot(in.pos.xy, vec2f(0.06711056, 0.00583715))));
-+  let ang = noise * 6.2831853;
-+  let t0 = normalize(select(cross(n, vec3f(0.0, 1.0, 0.0)), cross(n, vec3f(1.0, 0.0, 0.0)), abs(n.y) > 0.9));
-+  let b0 = cross(n, t0);
-+  let t = t0 * cos(ang) + b0 * sin(ang);
-+  let b = cross(n, t);
-+  let radius = P.misc.x;
-+  let dist = abs(c.z);
-+  var occ = 0.0;
-+  for (var i = 0; i < 12; i++) {
-+    let fi = f32(i);
-+    let a = fi * 2.3999632;
-+    let rr = sqrt((fi + 0.5) / 12.0);
-+    let dir = t * (cos(a) * rr) + b * (sin(a) * rr) + n * sqrt(max(0.0, 1.0 - rr * rr));
-+    let k = (fi + noise) / 12.0;
-+    let s = c + dir * (radius * mix(0.15, 1.0, k * k));
-+    let sd = depth_at(vec2i(to_pixel(s)));
-+    if (sd <= 1e-7) { continue; }
-+    let sz = abs(view_z(sd));
-+    // Something in front of the sample point (nearer the eye) hides it.
-+    if (sz < abs(s.z) - 0.02 * radius) {
-+      occ += smoothstep(0.0, 1.0, radius / max(abs(dist - sz), 1e-3));
-+    }
-+  }
-+  // Bright pixels (a lit window's view, a lamp, sunlight) are lit, not in
-+  // shade: the occlusion fades out over them.
-+  let col = textureLoad(colorTex, clamp(px, vec2i(0), vec2i(P.size.xy) - vec2i(1)), 0).rgb;
-+  let lit = smoothstep(0.25, 0.6, max(col.r, max(col.g, col.b)));
-+  let ao = 1.0 - occ / 12.0 * (1.0 - lit);
-+  return vec4f(ao, 0.0, 0.0, 1.0);
-+}
-+// Within a surface only: weights fall with the depth step.
-+@fragment fn blur(in: VOut) -> @location(0) vec4f {
-+  let q = vec2i(in.pos.xy);
-+  let dir = vec2i(P.misc.zw);
-+  let zc = abs(view_z(depth_at(q * 2)));
-+  let half = vec2i(P.size.zw);
-+  var sum = 0.0;
-+  var wsum = 0.0;
-+  for (var k = -4; k <= 4; k++) {
-+    let p = clamp(q + dir * k, vec2i(0), half - vec2i(1));
-+    let z = abs(view_z(depth_at(p * 2)));
-+    let w = exp(-f32(k * k) / 8.0) * exp(-abs(z - zc) / max(0.03 * zc, 1e-3));
-+    sum += textureLoad(aoTex, p, 0).r * w;
-+    wsum += w;
-+  }
-+  return vec4f(sum / max(wsum, 1e-5), 0.0, 0.0, 1.0);
-+}
-+@fragment fn apply(in: VOut) -> @location(0) vec4f {
-+  let ao = textureSampleLevel(aoTex, samp, in.pos.xy / P.size.xy, 0.0).r;
-+  let v = pow(clamp(ao, 0.0, 1.0), P.misc.y);
-+  return vec4f(v, v, v, 1.0);
-+}
-+)";
-+
-+float env_float(const char* name, float fallback) {
-+  const char* e = std::getenv(name);
-+  return e != nullptr ? static_cast<float>(std::atof(e)) : fallback;
-+}
-+// AURORA_SSAO=<strength> (testing) overrides the game's setting.
-+std::atomic<float> g_strength{env_float("AURORA_SSAO", 0.f)};
-+const bool g_strengthFromEnv = std::getenv("AURORA_SSAO") != nullptr;
-+const float g_radius = env_float("AURORA_SSAO_RADIUS", 40.f);
-+// AURORA_SSAO_SHOW=1 (testing): the frame shows the occlusion alone.
-+const bool g_show = std::getenv("AURORA_SSAO_SHOW") != nullptr;
-+
-+struct Pipelines {
-+  uint32_t samples = 0;
-+  wgpu::TextureFormat colorFormat = wgpu::TextureFormat::Undefined;
-+  wgpu::BindGroupLayout layout;
-+  wgpu::RenderPipeline ao, blur, apply;
-+};
-+Pipelines g_p;
-+
-+struct Targets {
-+  wgpu::Extent3D size{};
-+  wgpu::Texture raw, blurred, back;  // half size
-+  wgpu::TextureView rawView, blurredView, backView;
-+  wgpu::TextureView depth, color;
-+  wgpu::BindGroup aoGroup, blurH, blurV, applyGroup;
-+};
-+Targets g_t;
-+wgpu::Sampler g_sampler;
-+wgpu::Buffer g_params[2];  // [0] AO, horizontal blur and apply; [1] vertical blur
-+
-+void make_pipelines(uint32_t samples, wgpu::TextureFormat colorFormat) {
-+  std::string code = kShader;
-+  const std::string type = samples > 1 ? "texture_depth_multisampled_2d" : "texture_depth_2d";
-+  code.replace(code.find("DEPTH_TYPE"), 10, type);
-+  wgpu::ShaderSourceWGSL source{};
-+  source.code = code.c_str();
-+  const wgpu::ShaderModuleDescriptor moduleDesc{.nextInChain = &source, .label = "SSAO"};
-+  const auto module = g_device.CreateShaderModule(&moduleDesc);
-+  const std::array entries{
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 0,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .texture = {.sampleType = wgpu::TextureSampleType::Depth,
-+                      .viewDimension = wgpu::TextureViewDimension::e2D,
-+                      .multisampled = samples > 1},
-+      },
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 1,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .texture = {.sampleType = wgpu::TextureSampleType::Float, .viewDimension = wgpu::TextureViewDimension::e2D},
-+      },
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 2,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .sampler = {.type = wgpu::SamplerBindingType::Filtering},
-+      },
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 3,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .buffer = {.type = wgpu::BufferBindingType::Uniform, .minBindingSize = 80},
-+      },
-+      wgpu::BindGroupLayoutEntry{
-+          .binding = 4,
-+          .visibility = wgpu::ShaderStage::Fragment,
-+          .texture = {.sampleType = wgpu::TextureSampleType::Float, .viewDimension = wgpu::TextureViewDimension::e2D},
-+      },
-+  };
-+  const wgpu::BindGroupLayoutDescriptor layoutDesc{.label = "SSAO", .entryCount = entries.size(), .entries = entries.data()};
-+  g_p.layout = g_device.CreateBindGroupLayout(&layoutDesc);
-+  const wgpu::PipelineLayoutDescriptor pipelineLayoutDesc{.label = "SSAO", .bindGroupLayoutCount = 1, .bindGroupLayouts = &g_p.layout};
-+  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDesc);
-+  const auto make = [&](const char* entry, wgpu::TextureFormat format, uint32_t count, bool multiply) {
-+    const wgpu::BlendState blend{
-+        .color = {.operation = wgpu::BlendOperation::Add,
-+                  .srcFactor = wgpu::BlendFactor::Zero,
-+                  .dstFactor = wgpu::BlendFactor::Src},
-+        .alpha = {.operation = wgpu::BlendOperation::Add,
-+                  .srcFactor = wgpu::BlendFactor::Zero,
-+                  .dstFactor = wgpu::BlendFactor::One},
-+    };
-+    const wgpu::ColorTargetState target{
-+        .format = format,
-+        .blend = multiply && !g_show ? &blend : nullptr,
-+        .writeMask = multiply ? wgpu::ColorWriteMask::Red | wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue
-+                              : wgpu::ColorWriteMask::All,
-+    };
-+    const wgpu::FragmentState fragment{.module = module, .entryPoint = entry, .targetCount = 1, .targets = &target};
-+    const wgpu::RenderPipelineDescriptor desc{
-+        .label = "SSAO",
-+        .layout = pipelineLayout,
-+        .vertex = {.module = module, .entryPoint = "vs"},
-+        .primitive = {.topology = wgpu::PrimitiveTopology::TriangleList},
-+        .multisample = {.count = count},
-+        .fragment = &fragment,
-+    };
-+    return g_device.CreateRenderPipeline(&desc);
-+  };
-+  g_p.ao = make("ao", kAoFormat, 1, false);
-+  g_p.blur = make("blur", kAoFormat, 1, false);
-+  g_p.apply = make("apply", colorFormat, samples, true);
-+  g_p.samples = samples;
-+  g_p.colorFormat = colorFormat;
-+  g_t = {};  // bind groups follow the layout
-+}
-+
-+// color: the resolved EFB for the occlusion pass; any other float view
-+// elsewhere (the apply pass resolves into the EFB, so may not sample it).
-+wgpu::BindGroup group(const wgpu::TextureView& ao, const wgpu::Buffer& params, const wgpu::TextureView& color) {
-+  const std::array entries{
-+      wgpu::BindGroupEntry{.binding = 0, .textureView = g_t.depth},
-+      wgpu::BindGroupEntry{.binding = 1, .textureView = ao},
-+      wgpu::BindGroupEntry{.binding = 2, .sampler = g_sampler},
-+      wgpu::BindGroupEntry{.binding = 3, .buffer = params, .size = 80},
-+      wgpu::BindGroupEntry{.binding = 4, .textureView = color},
-+  };
-+  const wgpu::BindGroupDescriptor desc{.label = "SSAO", .layout = g_p.layout, .entryCount = entries.size(), .entries = entries.data()};
-+  return g_device.CreateBindGroup(&desc);
-+}
-+
-+void make_targets(const wgpu::Extent3D& size, const wgpu::TextureView& depth, const wgpu::TextureView& color) {
-+  const auto half = [&](const char* label, wgpu::Texture& tex, wgpu::TextureView& view) {
-+    const wgpu::TextureDescriptor desc{
-+        .label = label,
-+        .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
-+        .size = {(size.width + 1) / 2, (size.height + 1) / 2, 1},
-+        .format = kAoFormat,
-+    };
-+    tex = g_device.CreateTexture(&desc);
-+    view = tex.CreateView();
-+  };
-+  g_t.size = size;
-+  g_t.depth = depth;
-+  g_t.color = color;
-+  half("SSAO", g_t.raw, g_t.rawView);
-+  half("SSAO blurred", g_t.blurred, g_t.blurredView);
-+  half("SSAO back", g_t.back, g_t.backView);
-+  g_t.aoGroup = group(g_t.backView, g_params[0], color);  // (aoTex unused)
-+  g_t.blurH = group(g_t.rawView, g_params[0], g_t.backView);
-+  g_t.blurV = group(g_t.blurredView, g_params[1], g_t.rawView);
-+  g_t.applyGroup = group(g_t.backView, g_params[0], g_t.rawView);
-+}
-+
-+void draw(const wgpu::CommandEncoder& cmd, const wgpu::RenderPipeline& pipeline, const wgpu::BindGroup& bind,
-+          const wgpu::TextureView& target, const wgpu::TextureView& resolve, bool load, const char* label) {
-+  const wgpu::RenderPassColorAttachment attachment{
-+      .view = target,
-+      .resolveTarget = resolve,
-+      .loadOp = load ? wgpu::LoadOp::Load : wgpu::LoadOp::Clear,
-+      .storeOp = wgpu::StoreOp::Store,
-+      .clearValue = {1.0, 1.0, 1.0, 1.0},
-+  };
-+  const wgpu::RenderPassDescriptor desc{.label = label, .colorAttachmentCount = 1, .colorAttachments = &attachment};
-+  auto pass = cmd.BeginRenderPass(&desc);
-+  pass.SetPipeline(pipeline);
-+  pass.SetBindGroup(0, bind);
-+  pass.Draw(3);
-+  pass.End();
-+}
-+} // namespace
-+
-+float strength() noexcept { return g_strength.load(std::memory_order_relaxed); }
-+
-+void set_strength(float strength) noexcept {
-+  if (!g_strengthFromEnv)
-+    g_strength.store(strength, std::memory_order_relaxed);
-+}
-+
-+void apply(const wgpu::CommandEncoder& cmd, const Scene& scene, const wgpu::TextureView& color,
-+           const wgpu::TextureView& resolve, const wgpu::TextureView& depth, const wgpu::TextureView& resolved,
-+           const wgpu::Extent3D& size, uint32_t msaaSamples) {
-+  const float s = strength();
-+  if (s <= 0.f || !scene.valid || scene.width <= 0.f || scene.height <= 0.f || scene.p00 == 0.f ||
-+      scene.p11 == 0.f || !depth)
-+    return;
-+  if (!g_sampler) {
-+    const wgpu::SamplerDescriptor samplerDesc{
-+        .label = "SSAO",
-+        .addressModeU = wgpu::AddressMode::ClampToEdge,
-+        .addressModeV = wgpu::AddressMode::ClampToEdge,
-+        .magFilter = wgpu::FilterMode::Linear,
-+        .minFilter = wgpu::FilterMode::Linear,
-+    };
-+    g_sampler = g_device.CreateSampler(&samplerDesc);
-+    for (auto& b : g_params) {
-+      const wgpu::BufferDescriptor desc{.label = "SSAO", .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, .size = 80};
-+      b = g_device.CreateBuffer(&desc);
-+    }
-+  }
-+  const auto colorFormat = webgpu::g_graphicsConfig.surfaceConfiguration.format;
-+  if (g_p.samples != msaaSamples || g_p.colorFormat != colorFormat)
-+    make_pipelines(msaaSamples, colorFormat);
-+  if (!g_t.raw || g_t.size.width != size.width || g_t.size.height != size.height || g_t.depth.Get() != depth.Get() ||
-+      g_t.color.Get() != resolved.Get())
-+    make_targets(size, depth, resolved);
-+  const float halfW = static_cast<float>((size.width + 1) / 2), halfH = static_cast<float>((size.height + 1) / 2);
-+  float params[2][20];
-+  for (int i = 0; i < 2; ++i) {
-+    float* p = params[i];
-+    p[0] = scene.p00, p[1] = scene.p02, p[2] = scene.p11, p[3] = scene.p12;
-+    p[4] = scene.a, p[5] = scene.b, p[6] = scene.minDepth, p[7] = scene.maxDepth;
-+    p[8] = scene.left, p[9] = scene.top, p[10] = scene.width, p[11] = scene.height;
-+    p[12] = g_radius, p[13] = s, p[14] = i == 0 ? 1.f : 0.f, p[15] = i == 0 ? 0.f : 1.f;
-+    p[16] = static_cast<float>(size.width), p[17] = static_cast<float>(size.height), p[18] = halfW, p[19] = halfH;
-+    g_queue.WriteBuffer(g_params[i], 0, p, sizeof params[i]);
-+  }
-+  const webgpu::gpu_prof::Zone zone{cmd, "SSAO"};
-+  draw(cmd, g_p.ao, g_t.aoGroup, g_t.rawView, nullptr, false, "SSAO");
-+  draw(cmd, g_p.blur, g_t.blurH, g_t.blurredView, nullptr, false, "SSAO blur");
-+  draw(cmd, g_p.blur, g_t.blurV, g_t.backView, nullptr, false, "SSAO blur");
-+  draw(cmd, g_p.apply, g_t.applyGroup, color, msaaSamples > 1 ? resolve : nullptr, true, "SSAO apply");
-+}
-+
-+} // namespace aurora::gfx::ssao
-diff --git a/graphics/aurora/lib/gfx/ssao.hpp b/graphics/aurora/lib/gfx/ssao.hpp
-new file mode 100644
-index 0000000..639bfad
---- /dev/null
-+++ b/graphics/aurora/lib/gfx/ssao.hpp
-@@ -0,0 +1,35 @@
-+#pragma once
-+
-+// GXRuntime recomp patch: ambient occlusion from the depth buffer (SSAO).
-+// Where the frame's 3D scene is finished (the same point as the glow's scene,
-+// before the HUD), each pixel's view-space position is rebuilt from depth
-+// with the scene's projection, a hemisphere of samples round it finds what
-+// hides the sky, and the result, blurred within surfaces, darkens the EFB:
-+// corners, under furniture, round feet. Half resolution. Strength 0 = off.
-+
-+#include "../webgpu/gpu.hpp"
-+
-+namespace aurora::gfx::ssao {
-+
-+// The scene's projection, as the last 3D draw had it: x = -vz * (ndc.x +
-+// p02) / p00, y likewise with p11/p12, view z = b / (ndc.z - a) (ndc.z the
-+// depth range's 0..1 after GX's remap), and its viewport (EFB pixels) and
-+// depth range.
-+struct Scene {
-+  float p00 = 1, p02 = 0, p11 = 1, p12 = 0, a = 0, b = 0;
-+  float left = 0, top = 0, width = 0, height = 0, minDepth = 0, maxDepth = 1;
-+  bool valid = false;
-+};
-+
-+float strength() noexcept;
-+void set_strength(float strength) noexcept;
-+
-+// Darken the EFB (its MSAA view and resolve target as the pass had them) by
-+// the occlusion its depth shows.
-+// resolved: the EFB as a texture (its resolve target, or itself without MSAA),
-+// read to spare bright pixels.
-+void apply(const wgpu::CommandEncoder& cmd, const Scene& scene, const wgpu::TextureView& color,
-+           const wgpu::TextureView& resolve, const wgpu::TextureView& depth, const wgpu::TextureView& resolved,
-+           const wgpu::Extent3D& size, uint32_t msaaSamples);
-+
-+} // namespace aurora::gfx::ssao
 diff --git a/graphics/aurora/lib/gfx/xfb_present.cpp b/graphics/aurora/lib/gfx/xfb_present.cpp
 index 91696d9..9a4bf23 100644
 --- a/graphics/aurora/lib/gfx/xfb_present.cpp
@@ -10586,10 +9042,25 @@ index b205cfa..499bd0f 100644
  
  } // namespace aurora::gfx::gxcore
 diff --git a/graphics/aurora/lib/imgui.cpp b/graphics/aurora/lib/imgui.cpp
-index 02adbe1..bcc38f3 100644
+index 02adbe1..c7e8595 100644
 --- a/graphics/aurora/lib/imgui.cpp
 +++ b/graphics/aurora/lib/imgui.cpp
-@@ -44,6 +44,10 @@ void create_context() noexcept {
+@@ -30,7 +30,13 @@ static std::string g_imguiLog{};
+ static bool g_useSdlRenderer = false;
+ 
+ static std::vector<SDL_Texture*> g_sdlTextures;
+-static std::vector<wgpu::Texture> g_wgpuTextures;
++struct HeldTexture {
++  wgpu::Texture texture;
++  ImTextureID id = 0;
++  uint32_t width = 0;
++  uint32_t height = 0;
++};
++static std::vector<HeldTexture> g_wgpuTextures;
+ 
+ struct DrawData::Impl {
+   ImDrawData drawData;
+@@ -44,6 +50,10 @@ void create_context() noexcept {
    g_imguiSettings = std::string{g_config.userPath} + "/imgui.ini";
    g_imguiLog = std::string{g_config.cachePath} + "/imgui.log";
    io.IniFilename = g_imguiSettings.c_str();
@@ -10600,6 +9071,60 @@ index 02adbe1..bcc38f3 100644
    io.LogFilename = g_imguiLog.c_str();
  }
  
+@@ -282,8 +292,26 @@ ImTextureID add_texture(uint32_t width, uint32_t height, const uint8_t* data) no
+     };
+     enqueue_texture_upload(create_texture_upload_buffer(width, height, data, copyBytesPerRow), dstView, dataLayout, size);
+   }
+-  g_wgpuTextures.push_back(texture);
+-  return reinterpret_cast<ImTextureID>(textureView.MoveToCHandle());
++  const ImTextureID id = reinterpret_cast<ImTextureID>(textureView.MoveToCHandle());
++  g_wgpuTextures.push_back(HeldTexture{std::move(texture), id, width, height});
++  return id;
++}
++
++bool update_texture(ImTextureID id, const uint8_t* data) noexcept {
++  if (id == 0 || data == nullptr)
++    return false;
++  for (const HeldTexture& held : g_wgpuTextures) {
++    if (held.id != id)
++      continue;
++    const wgpu::Extent3D size{.width = held.width, .height = held.height, .depthOrArrayLayers = 1};
++    const uint32_t copyBytesPerRow = AURORA_ALIGN(held.width * 4, 256);
++    const wgpu::TexelCopyBufferLayout layout{.bytesPerRow = copyBytesPerRow, .rowsPerImage = held.height};
++    const wgpu::TexelCopyTextureInfo dst{.texture = held.texture};
++    enqueue_texture_upload(create_texture_upload_buffer(held.width, held.height, data, copyBytesPerRow), dst, layout,
++                           size);
++    return true;
++  }
++  return false;
+ }
+ } // namespace aurora::imgui
+ 
+@@ -292,4 +320,8 @@ extern "C" {
+ ImTextureID aurora_imgui_add_texture(uint32_t width, uint32_t height, const void* rgba8) {
+   return aurora::imgui::add_texture(width, height, static_cast<const uint8_t*>(rgba8));
+ }
++
++bool aurora_imgui_update_texture(ImTextureID texture, const void* rgba8) {
++  return aurora::imgui::update_texture(texture, static_cast<const uint8_t*>(rgba8));
++}
+ }
+diff --git a/graphics/aurora/lib/input.cpp b/graphics/aurora/lib/input.cpp
+index 20ac5f7..b6c986b 100644
+--- a/graphics/aurora/lib/input.cpp
++++ b/graphics/aurora/lib/input.cpp
+@@ -493,6 +493,11 @@ void persist_controller_for_player(uint32_t player, const GameController* contro
+ void initialize() noexcept {
+   /* Make sure we initialize everything input related now, this will automatically add all of the connected controllers
+    * as expected */
++  // Again, immediately before the joystick subsystem: a DualShock 4 needs the
++  // HIDAPI driver or SDL never offers it as a gamepad.
++  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
++  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
++  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
+   ASSERT(SDL_Init(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_SENSOR),
+          "Failed to initialize SDL subsystems: {}", SDL_GetError());
+ }
 diff --git a/graphics/aurora/lib/rmlui.cpp b/graphics/aurora/lib/rmlui.cpp
 index 50dbb71..50019cf 100644
 --- a/graphics/aurora/lib/rmlui.cpp
@@ -10641,10 +9166,10 @@ index 50dbb71..50019cf 100644
      return;
    }
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..4b3892f 100644
+index 7aff76e..db67aa8 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
-@@ -1,7 +1,9 @@
+@@ -1,9 +1,13 @@
 +#include <cstdlib>
  #include "gpu.hpp"
  
@@ -10653,8 +9178,12 @@ index 7aff76e..4b3892f 100644
 +#include <atomic>
  #include <cmath>
  #include <cstdint>
++#include <cstdio>
++#include <cstring>
  #include <string>
-@@ -12,6 +14,7 @@
+ #include <string_view>
+ #include <utility>
+@@ -12,6 +16,7 @@
  #include <aurora/aurora.h>
  #include <aurora/gfx.h>
  #include <magic_enum.hpp>
@@ -10662,7 +9191,7 @@ index 7aff76e..4b3892f 100644
  #include <webgpu/webgpu_cpp.h>
  
  #include "../gfx/common.hpp"
-@@ -24,6 +27,9 @@
+@@ -24,6 +29,9 @@
  #include "../dawn/BackendBinding.hpp"
  #include "../dawn/TracyPlatform.hpp"
  #include <dawn/native/DawnNative.h>
@@ -10672,7 +9201,7 @@ index 7aff76e..4b3892f 100644
  #endif
  
  namespace aurora::gx {
-@@ -46,7 +52,7 @@ TextureWithSampler g_frameBufferResolved;
+@@ -46,10 +54,24 @@ TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  
  // EFB -> XFB copy pipeline
@@ -10681,7 +9210,24 @@ index 7aff76e..4b3892f 100644
  wgpu::RenderPipeline g_CopyPipeline;
  wgpu::RenderPipeline g_CopyPremultipliedAlphaPipeline;
  wgpu::BindGroup g_CopyBindGroup;
-@@ -60,6 +66,10 @@ static wgpu::Adapter g_adapter;
++// SDR brightness. Separate from g_CopyPipeline: MetalFX and the XFB readback
++// copy the picture with that one, and a gain there would apply twice or
++// change what the game reads back.
++static wgpu::RenderPipeline g_PicturePipeline;
++static wgpu::BindGroupLayout g_PictureGainLayout;
++static wgpu::BindGroup g_PictureGainBindGroup;
++static wgpu::Buffer g_PictureGainBuffer;
++static std::atomic<float> g_pictureGain{1.f};
++static float g_pictureGainSent = 0.f;
++static bool g_pictureGainWrote = false;
++struct PictureGainBlock {
++  float gain;
++  float pad[3];
++};
+ static AuroraSampler g_Resampler = SAMPLER_BILINEAR;
+ static wgpu::BindGroupLayout g_ResampleBindGroupLayout;
+ static wgpu::RenderPipeline g_ResamplePipeline;
+@@ -60,6 +82,10 @@ static wgpu::Adapter g_adapter;
  wgpu::Instance g_instance;
  wgpu::AdapterInfo g_adapterInfo;
  static wgpu::SurfaceCapabilities g_surfaceCapabilities;
@@ -10692,7 +9238,164 @@ index 7aff76e..4b3892f 100644
  bool g_hasCoreFeatures = false;
  bool g_bcTexturesSupported = false;
  bool g_astcTexturesSupported = false;
-@@ -932,6 +942,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -197,6 +223,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
+     return false;
+   };
+   if (vsync) {
++    // Fifo waits for the display's refresh, so a 60 Hz panel stays on 60.
++    // FifoRelaxed can present a late frame early and then miss the next one.
++    if (supports(wgpu::PresentMode::Fifo)) {
++      return wgpu::PresentMode::Fifo;
++    }
+     if (supports(wgpu::PresentMode::FifoRelaxed)) {
+       return wgpu::PresentMode::FifoRelaxed;
+     }
+@@ -530,6 +561,102 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+   };
+   g_CopyPremultipliedAlphaPipeline =
+       make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
++
++  // The shown picture only. 1 is a straight copy, so 50 on the slider does
++  // not move a single shade. The same 2.2 curve as the HDR present.
++  wgpu::ShaderSourceWGSL pictureSource{};
++  pictureSource.code = R"""(
++@group(0) @binding(0) var efb_sampler: sampler;
++@group(0) @binding(1) var efb_texture: texture_2d<f32>;
++struct PictureGain { gain: vec4<f32>, };
++@group(1) @binding(0) var<uniform> picture: PictureGain;
++
++struct VertexOutput {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) uv: vec2<f32>,
++};
++var<private> pos: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
++    vec2(-1.0, 1.0),
++    vec2(-1.0, -3.0),
++    vec2(3.0, 1.0),
++);
++var<private> uvs: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
++    vec2(0.0, 0.0),
++    vec2(0.0, 2.0),
++    vec2(2.0, 0.0),
++);
++@vertex
++fn vs_main(@builtin(vertex_index) vtxIdx: u32) -> VertexOutput {
++    var out: VertexOutput;
++    out.pos = vec4<f32>(pos[vtxIdx], 0.0, 1.0);
++    out.uv = uvs[vtxIdx];
++    return out;
++}
++@fragment
++fn fs_picture(in: VertexOutput) -> @location(0) vec4<f32> {
++    let color = textureSample(efb_texture, efb_sampler, in.uv);
++    if (abs(picture.gain.x - 1.0) < 0.0001) {
++        return vec4(color.rgb, 1.0);
++    }
++    let v = max(color.rgb, vec3<f32>(0.0));
++    let lin = pow(v, vec3<f32>(2.2)) * max(picture.gain.x, 0.0);
++    return vec4(pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), 1.0);
++}
++)""";
++  const wgpu::ShaderModuleDescriptor pictureModuleDesc{.nextInChain = &pictureSource, .label = "Picture gain"};
++  auto pictureModule = g_device.CreateShaderModule(&pictureModuleDesc);
++  const wgpu::BindGroupLayoutEntry gainEntry{
++      .binding = 0,
++      .visibility = wgpu::ShaderStage::Fragment,
++      .buffer = wgpu::BufferBindingLayout{.type = wgpu::BufferBindingType::Uniform},
++  };
++  const wgpu::BindGroupLayoutDescriptor gainLayoutDesc{.entryCount = 1, .entries = &gainEntry};
++  g_PictureGainLayout = g_device.CreateBindGroupLayout(&gainLayoutDesc);
++  const std::array pictureLayouts{g_CopyBindGroupLayout, g_PictureGainLayout};
++  const wgpu::PipelineLayoutDescriptor pictureLayoutDesc{
++      .label = "Picture gain",
++      .bindGroupLayoutCount = pictureLayouts.size(),
++      .bindGroupLayouts = pictureLayouts.data(),
++  };
++  auto pictureLayout = g_device.CreatePipelineLayout(&pictureLayoutDesc);
++  const std::array pictureTargets{wgpu::ColorTargetState{
++      .format = g_graphicsConfig.surfaceConfiguration.format,
++      .writeMask = wgpu::ColorWriteMask::All,
++  }};
++  const wgpu::FragmentState pictureFragment{
++      .module = pictureModule,
++      .entryPoint = "fs_picture",
++      .targetCount = pictureTargets.size(),
++      .targets = pictureTargets.data(),
++  };
++  const wgpu::RenderPipelineDescriptor picturePipelineDesc{
++      .label = "Picture gain",
++      .layout = pictureLayout,
++      .vertex = wgpu::VertexState{.module = pictureModule, .entryPoint = "vs_main"},
++      .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
++      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
++      .fragment = &pictureFragment,
++  };
++  g_PicturePipeline = g_device.CreateRenderPipeline(&picturePipelineDesc);
++  const PictureGainBlock initial{g_pictureGain.load(std::memory_order_relaxed), {0.f, 0.f, 0.f}};
++  const wgpu::BufferDescriptor gainBufferDesc{
++      .label = "Picture gain",
++      .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
++      .size = sizeof(PictureGainBlock),
++      .mappedAtCreation = true,
++  };
++  g_PictureGainBuffer = g_device.CreateBuffer(&gainBufferDesc);
++  std::memcpy(g_PictureGainBuffer.GetMappedRange(0, sizeof initial), &initial, sizeof initial);
++  g_PictureGainBuffer.Unmap();
++  const wgpu::BindGroupEntry gainBind{.binding = 0, .buffer = g_PictureGainBuffer, .size = sizeof(PictureGainBlock)};
++  const wgpu::BindGroupDescriptor gainBindDesc{
++      .label = "Picture gain",
++      .layout = g_PictureGainLayout,
++      .entryCount = 1,
++      .entries = &gainBind,
++  };
++  g_PictureGainBindGroup = g_device.CreateBindGroup(&gainBindDesc);
++  g_pictureGainWrote = false;
+ }
+ 
+ void create_resample_pipeline() {
+@@ -644,11 +771,27 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
+     g_resampledFrameBuffer = create_render_texture(width, height, false);
+   }
+ 
++  // 4K drawn into a smaller window: average every source pixel that lands
++  // in each screen pixel. One bilinear sample just picks a neighbourhood
++  // and the extra resolution never reaches the display. MetalFX still owns
++  // the opposite case, where the picture is smaller than the window.
++  const bool downscale = source.size.width > width || source.size.height > height;
+   const ResampleUniformBlock uniform{
+-      .samplerMode = sampler_mode(g_Resampler),
++      .samplerMode = downscale ? sampler_mode(SAMPLER_AREA) : sampler_mode(g_Resampler),
+       .frameWidth = static_cast<float>(width),
+       .frameHeight = static_cast<float>(height),
+   };
++  if (downscale) {
++    static uint32_t seen_w = 0, seen_h = 0, seen_out_w = 0, seen_out_h = 0;
++    if (seen_w != source.size.width || seen_h != source.size.height || seen_out_w != width ||
++        seen_out_h != height) {
++      seen_w = source.size.width;
++      seen_h = source.size.height;
++      seen_out_w = width;
++      seen_out_h = height;
++      std::fprintf(stderr, "[present] area resolve %ux%u -> %ux%u\n", seen_w, seen_h, seen_out_w, seen_out_h);
++    }
++  }
+   ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
+   g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
+ 
+@@ -916,6 +1059,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+         }
+         requiredFeatures.push_back(feature);
+       }
++      if (feature == wgpu::FeatureName::SharedTextureMemoryIOSurface ||
++          feature == wgpu::FeatureName::SharedFenceMTLSharedEvent) {
++        // MetalFX upscales through an IOSurface both Dawn and Metal can see.
++        // EndAccess on that memory requires the Metal shared-event fence.
++        requiredFeatures.push_back(feature);
++      }
+       if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
+         // Dawn devices are not thread-safe by default, and Aurora touches the
+         // device from the app thread (plane_capture / efb_readback buffer
+@@ -932,6 +1081,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        if (feature == wgpu::FeatureName::TimestampQuery) {
          requiredFeatures.push_back(feature);
        }
@@ -10704,7 +9407,18 @@ index 7aff76e..4b3892f 100644
  #endif
      }
      // Stash for GraphicsConfig fill after device create (device request below).
-@@ -1051,7 +1066,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1043,6 +1197,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+   auto presentMode = best_present_mode(g_config.vsync);
+   Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
+            magic_enum::enum_name(presentMode));
++  {
++    const auto presentName = magic_enum::enum_name(presentMode);
++    std::fprintf(stderr, "[present] %.*s\n", static_cast<int>(presentName.size()), presentName.data());
++  }
+   const auto size = window::get_window_size();
+   // Prefer device.HasFeature after successful request (adapter advertised + device accepted).
+   const bool dualSrc =
+@@ -1051,7 +1209,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        .surfaceConfiguration =
            wgpu::SurfaceConfiguration{
                .format = surfaceFormat,
@@ -10717,7 +9431,50 @@ index 7aff76e..4b3892f 100644
                .width = size.native_fb_width,
                .height = size.native_fb_height,
                .presentMode = presentMode,
-@@ -1123,9 +1142,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1073,6 +1235,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+   return true;
+ }
+ 
++void set_picture_gain(float gain) noexcept {
++  // 0 is black. A bad value (negative, or not a number) stays at 1.
++  if (!(gain >= 0.f))
++    gain = 1.f;
++  g_pictureGain.store(std::clamp(gain, 0.f, 4.f), std::memory_order_relaxed);
++}
++
++float picture_gain() noexcept { return g_pictureGain.load(std::memory_order_relaxed); }
++
++bool bind_picture_pipeline(const wgpu::RenderPassEncoder& pass, const wgpu::BindGroup& source, bool apply) noexcept {
++  if (!g_PicturePipeline || !g_PictureGainBuffer || !g_PictureGainBindGroup)
++    return false;
++  const float gain = apply ? picture_gain() : 1.f;
++  if (!g_pictureGainWrote || g_pictureGainSent != gain) {
++    const PictureGainBlock block{gain, {0.f, 0.f, 0.f}};
++    g_queue.WriteBuffer(g_PictureGainBuffer, 0, &block, sizeof block);
++    g_pictureGainSent = gain;
++    g_pictureGainWrote = true;
++  }
++  pass.SetPipeline(g_PicturePipeline);
++  pass.SetBindGroup(0, source, 0, nullptr);
++  pass.SetBindGroup(1, g_PictureGainBindGroup, 0, nullptr);
++  return true;
++}
++
+ void shutdown() {
+   g_initialized = false;
+   gfx::gpu_synchronize();
+@@ -1081,6 +1268,10 @@ void shutdown() {
+   g_CopyPipeline = {};
+   g_CopyPremultipliedAlphaPipeline = {};
+   g_CopyBindGroup = {};
++  g_PicturePipeline = {};
++  g_PictureGainBindGroup = {};
++  g_PictureGainLayout = {};
++  g_PictureGainBuffer = {};
+   g_ResampleBindGroupLayout = {};
+   g_ResamplePipeline = {};
+   g_ResampleUniformBuffer = {};
+@@ -1123,9 +1314,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
    surfaceConfiguration.device = g_device;
@@ -10737,7 +9494,7 @@ index 7aff76e..4b3892f 100644
    }
    g_frameBuffer = create_render_texture(width, height, true);
    g_frameBufferResolved = create_render_texture(width, height, false);
-@@ -1133,6 +1162,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1133,6 +1334,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_CopyBindGroup = create_copy_bind_group(present_source());
  }
  
@@ -10826,7 +9583,7 @@ index 7aff76e..4b3892f 100644
    gfx::gpu_synchronize();
    if (!g_instance || !g_device) {
 diff --git a/graphics/aurora/lib/webgpu/gpu.hpp b/graphics/aurora/lib/webgpu/gpu.hpp
-index cd65d98..2fc8cd1 100644
+index cd65d98..3aabbaa 100644
 --- a/graphics/aurora/lib/webgpu/gpu.hpp
 +++ b/graphics/aurora/lib/webgpu/gpu.hpp
 @@ -60,6 +60,26 @@ extern bool g_bcTexturesSupported;
@@ -10856,6 +9613,18 @@ index cd65d98..2fc8cd1 100644
  bool initialize(AuroraBackend backend, bool allowCpu);
  void shutdown();
  void release_surface() noexcept;
+@@ -81,4 +101,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
+ void cache_prune();
+ void cache_shutdown();
+ 
++// Picture brightness. 0 is black, 1 leaves the picture as it is. The HDR present reads
++// picture_gain(); the SDR present calls bind_picture_pipeline, which applies
++// it only for the game picture (a menu page passes false).
++void set_picture_gain(float gain) noexcept;
++float picture_gain() noexcept;
++bool bind_picture_pipeline(const wgpu::RenderPassEncoder& pass, const wgpu::BindGroup& source, bool apply) noexcept;
++
+ } // namespace aurora::webgpu
 diff --git a/graphics/aurora/lib/webgpu/gpu_cache.cpp b/graphics/aurora/lib/webgpu/gpu_cache.cpp
 index acfa041..053f821 100644
 --- a/graphics/aurora/lib/webgpu/gpu_cache.cpp
@@ -11080,10 +9849,20 @@ index c8c9549..632b2b9 100644
 -
 -#endif
 diff --git a/graphics/aurora/lib/window.cpp b/graphics/aurora/lib/window.cpp
-index 74864c3..7de260e 100644
+index 74864c3..580f004 100644
 --- a/graphics/aurora/lib/window.cpp
 +++ b/graphics/aurora/lib/window.cpp
-@@ -41,7 +41,13 @@ Module Log("aurora::window");
+@@ -29,6 +29,9 @@ extern "C" void Android_UnlockActivityMutex(void);
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdlib>
++#include <cstdio>
++#include <unistd.h>
+ #include <vector>
+ 
+ #include "rmlui.hpp"
+@@ -41,7 +44,13 @@ Module Log("aurora::window");
  SDL_Window* g_window;
  SDL_Renderer* g_renderer;
  float g_frameBufferScale = 0.f;
@@ -11097,7 +9876,72 @@ index 74864c3..7de260e 100644
  // F2 metric surface: when both non-zero, EFB (fb_width/fb_height) is forced
  // to this size regardless of SDL window / display scale / aspect-fit.
  uint32_t g_fixedEfbWidth = 0;
-@@ -95,6 +101,9 @@ void resize_swapchain() noexcept {
+@@ -56,6 +65,64 @@ std::atomic_bool g_surfaceReady = true;
+ #endif
+ bool g_lastPaused = false;
+ bool g_gotFocus = false;
++// 0 windowed, 1 borderless, 2 fullscreen. Startup stays -1 until the host says.
++int g_startupWindowMode = -1;
++int g_windowMode = 0;
++int g_windowedW = 960;
++int g_windowedH = 600;
++
++bool desktop_logical_size(Sint32* w, Sint32* h) {
++  int displayCount = 0;
++  SDL_DisplayID* displays = SDL_GetDisplays(&displayCount);
++  bool ok = false;
++  if (displays != nullptr && displayCount > 0) {
++    if (const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(displays[0]);
++        desktop != nullptr && desktop->w >= 640 && desktop->h >= 480) {
++      *w = desktop->w;
++      *h = desktop->h;
++      ok = true;
++    }
++  }
++  SDL_free(displays);
++  return ok;
++}
++
++// A windowed size has to sit inside the desktop or the frame is off the panel.
++void clamp_windowed(Sint32* w, Sint32* h) {
++  if (*w < 640)
++    *w = 960;
++  if (*h < 480)
++    *h = 600;
++  Sint32 dw = 0, dh = 0;
++  if (!desktop_logical_size(&dw, &dh))
++    return;
++  const Sint32 maxW = std::max(640, dw - 48);
++  const Sint32 maxH = std::max(480, dh - 48);
++  if (*w > maxW)
++    *w = maxW;
++  if (*h > maxH)
++    *h = maxH;
++}
++
++bool near_desktop(int w, int h) {
++  Sint32 dw = 0, dh = 0;
++  if (!desktop_logical_size(&dw, &dh))
++    return false;
++  return w >= dw - 32 && h >= dh - 32;
++}
++
++void remember_windowed_size() {
++  if (g_window == nullptr || g_windowMode != 0)
++    return;
++  int w = 0, h = 0;
++  if (!SDL_GetWindowSize(g_window, &w, &h))
++    return;
++  // A resize that has not landed yet still reports the covered size.
++  if (w >= 320 && h >= 240 && !near_desktop(w, h)) {
++    g_windowedW = w;
++    g_windowedH = h;
++  }
++}
+ 
+ bool operator==(const AuroraWindowSize& lhs, const AuroraWindowSize& rhs) {
+   return lhs.width == rhs.width && lhs.height == rhs.height && lhs.fb_width == rhs.fb_width &&
+@@ -95,6 +162,9 @@ void resize_swapchain() noexcept {
        Log.info("Display scale changed to {}", size.scale);
      }
    }
@@ -11107,7 +9951,15 @@ index 74864c3..7de260e 100644
    g_windowSize = size;
    if (g_renderer != nullptr) {
      SDL_SetRenderLogicalPresentation(g_renderer, static_cast<int>(size.native_fb_width),
-@@ -254,6 +263,9 @@ const AuroraEvent* poll_events() {
+@@ -171,6 +241,7 @@ void process_event(SDL_Event& event) {
+     break;
+   }
+   case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
++    remember_windowed_size();
+     resize_swapchain();
+     g_events.push_back(AuroraEvent{
+         .type = AURORA_WINDOW_RESIZED,
+@@ -254,6 +325,9 @@ const AuroraEvent* poll_events() {
        break;
      }
    }
@@ -11117,7 +9969,164 @@ index 74864c3..7de260e 100644
    g_events.push_back(AuroraEvent{
        .type = AURORA_NONE,
    });
-@@ -401,6 +413,17 @@ AuroraWindowSize get_window_size() {
+@@ -261,34 +335,69 @@ const AuroraEvent* poll_events() {
+ }
+ 
+ bool create_window(AuroraBackend backend) {
++  int mode = g_startupWindowMode;
++  if (mode < 0 || mode > 2)
++    mode = g_config.startFullscreen ? 2 : 0;
++  g_windowMode = mode;
++
+   SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+ #if TARGET_OS_IOS || TARGET_OS_TV
+   flags |= SDL_WINDOW_FULLSCREEN;
++  mode = 2;
++  g_windowMode = 2;
+ #else
+   flags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE;
+-  if (g_config.startFullscreen) {
++  if (mode == 2)
+     flags |= SDL_WINDOW_FULLSCREEN;
++  else if (mode == 1) {
++    flags |= SDL_WINDOW_BORDERLESS;
++    flags &= ~SDL_WINDOW_RESIZABLE;
+   }
+ #endif
+   auto width = static_cast<Sint32>(g_config.windowWidth);
+   auto height = static_cast<Sint32>(g_config.windowHeight);
+-  if (width == 0 || height == 0) {
++  if (width <= 0)
+     width = 1280;
++  if (height <= 0)
+     height = 960;
+-  }
+-  if (width < 640) {
++  g_windowedW = width;
++  g_windowedH = height;
++  // Fullscreen and borderless start at the desktop's size (logical points).
++  // A fixed 1280×960 is then scaled by the compositor, and on a 2x panel that
++  // is neither the native picture nor a mode the display listed. Windowed
++  // keeps the saved size, shrunk so the frame fits on the panel.
++  Sint32 desktopW = 0, desktopH = 0;
++  const bool haveDesktop = desktop_logical_size(&desktopW, &desktopH);
++  if (mode == 1 || mode == 2) {
++    if (haveDesktop) {
++      width = desktopW;
++      height = desktopH;
++    }
++  } else {
++    Sint32 fittedW = width;
++    Sint32 fittedH = height;
++    clamp_windowed(&fittedW, &fittedH);
++    width = fittedW;
++    height = fittedH;
++    g_windowedW = width;
++    g_windowedH = height;
++  }
++  if (width < 640)
+     width = 640;
+-  }
+-  if (height < 480) {
++  if (height < 480)
+     height = 480;
+-  }
+ 
+   Sint32 posX = g_config.windowPosX;
+   Sint32 posY = g_config.windowPosY;
+-  if (posX < 0 || posY < 0) {
++  if (mode != 2 && (posX <= 0 || posY <= 0)) {
++    posX = SDL_WINDOWPOS_CENTERED;
++    posY = SDL_WINDOWPOS_CENTERED;
++  } else if (posX < 0 || posY < 0) {
+     posX = SDL_WINDOWPOS_UNDEFINED;
+     posY = SDL_WINDOWPOS_UNDEFINED;
+   }
++  std::fprintf(stderr, "[window] open %s %dx%d\n",
++               mode == 0 ? "windowed" : mode == 1 ? "borderless" : "fullscreen", width, height);
+ 
+   const auto props = SDL_CreateProperties();
+   TRY(SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, g_config.appName), "Failed to set {}: {}",
+@@ -310,7 +419,8 @@ bool create_window(AuroraBackend backend) {
+     Log.error("Failed to create window: {}", SDL_GetError());
+     return false;
+   }
+-  SDL_SetWindowMinimumSize(g_window, 640, 480);
++  // Do not set a minimum here. On this compositor an empty xdg window
++  // geometry is clamped up to the minimum, so 640×480 becomes the window.
+   set_window_icon();
+   return true;
+ }
+@@ -343,14 +453,66 @@ void destroy_window() {
+   }
+ }
+ 
++// Hyprland keeps a floating window below the bar. SDL's (0, 0) therefore
++// lands one bar-height down, and a desktop-sized borderless window runs off
++// the bottom. An absolute move covers the panel. Windowed mode is not moved.
++void pin_borderless_to_origin() {
++#if defined(__linux__)
++  if (g_windowMode != 1)
++    return;
++  // The inset is applied as the window maps, after this call returns, so try
++  // once now and once more after the compositor has placed the window.
++  // The pid keeps a late retry from moving a different launch.
++  char cmd[320];
++  const pid_t pid = getpid();
++  std::snprintf(cmd, sizeof cmd,
++                "{ /usr/bin/hyprctl dispatch 'hl.dsp.window.move({ window = \"pid:%d\", x = 0, y = 0 })'; "
++                "/usr/bin/sleep 0.35; "
++                "/usr/bin/hyprctl dispatch 'hl.dsp.window.move({ window = \"pid:%d\", x = 0, y = 0 })'; "
++                "} >/dev/null 2>&1 &",
++                static_cast<int>(pid), static_cast<int>(pid));
++  const int rc = std::system(cmd);
++  if (rc != 0)
++    std::fprintf(stderr, "[window] borderless pin failed %d\n", rc);
++#else
++  (void)0;
++#endif
++}
++
+ void show_window() {
+-  if (g_window != nullptr) {
+-    TRY_WARN(SDL_ShowWindow(g_window), "Failed to show window: {}", SDL_GetError());
++  if (g_window == nullptr)
++    return;
++  TRY_WARN(SDL_ShowWindow(g_window), "Failed to show window: {}", SDL_GetError());
++  // The compositor can commit the minimum size (640×480) before the size from
++  // creation lands. Say it again once the window is on screen.
++  if (g_windowMode == 0) {
++    Sint32 w = g_windowedW;
++    Sint32 h = g_windowedH;
++    clamp_windowed(&w, &h);
++    TRY_WARN(SDL_SetWindowSize(g_window, w, h), "Failed to set window size: {}", SDL_GetError());
++    TRY_WARN(SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED),
++             "Failed to center window: {}", SDL_GetError());
++  } else if (g_windowMode == 1) {
++    Sint32 dw = 0, dh = 0;
++    if (desktop_logical_size(&dw, &dh)) {
++      TRY_WARN(SDL_SetWindowSize(g_window, dw, dh), "Failed to set window size: {}", SDL_GetError());
++      TRY_WARN(SDL_SetWindowPosition(g_window, 0, 0), "Failed to place window: {}", SDL_GetError());
++    }
+   }
++  SDL_SyncWindow(g_window);
++  pin_borderless_to_origin();
++  int shownW = 0, shownH = 0;
++  SDL_GetWindowSize(g_window, &shownW, &shownH);
++  std::fprintf(stderr, "[window] shown %dx%d\n", shownW, shownH);
+ }
+ 
+ bool initialize() {
+   /* We don't want to initialize anything input related here, otherwise the add events will get lost to the void */
++  // DualShock 4 and DualSense stay raw joysticks unless HIDAPI is on before the
++  // joystick subsystem starts. An unknown type then draws Xbox prompts.
++  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
++  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
++  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
+   TRY(SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"), "Error setting {}: {}", SDL_HINT_ORIENTATIONS,
+       SDL_GetError());
+   TRY(SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_VIDEO), "Error initializing SDL: {}", SDL_GetError());
+@@ -401,6 +563,17 @@ AuroraWindowSize get_window_size() {
    if (g_fixedEfbWidth > 0u && g_fixedEfbHeight > 0u) {
      fb_w = static_cast<int>(g_fixedEfbWidth);
      fb_h = static_cast<int>(g_fixedEfbHeight);
@@ -11135,7 +10144,7 @@ index 74864c3..7de260e 100644
    } else {
      if (g_frameBufferScale > 0.f) {
        const auto [baseW, baseH] = vi::configured_fb_size();
-@@ -413,8 +436,10 @@ AuroraWindowSize get_window_size() {
+@@ -413,14 +586,40 @@ AuroraWindowSize get_window_size() {
      if (g_frameBufferAspectFit) {
        const auto [baseW, baseH] = vi::configured_fb_size();
        if (baseW > 0 && baseH > 0) {
@@ -11148,7 +10157,147 @@ index 74864c3..7de260e 100644
          fb_w = fitW;
          fb_h = fitH;
        }
-@@ -524,6 +549,26 @@ void set_frame_buffer_scale(float scale) {
+     }
+   }
+ 
++  // Metal's 2D textures stop at 16384. A 32:9 picture at a tall internal
++  // height would pass that, so both axes shrink and the aspect stays.
++  constexpr int kGpuMax = 16384;
++  if (fb_w > kGpuMax || fb_h > kGpuMax) {
++    const double fit = std::min(static_cast<double>(kGpuMax) / static_cast<double>(std::max(fb_w, 1)),
++                                 static_cast<double>(kGpuMax) / static_cast<double>(std::max(fb_h, 1)));
++    fb_w = std::max(1, static_cast<int>(static_cast<double>(fb_w) * fit));
++    fb_h = std::max(1, static_cast<int>(static_cast<double>(fb_h) * fit));
++    static int clamped_w = 0, clamped_h = 0;
++    if (clamped_w != fb_w || clamped_h != fb_h) {
++      clamped_w = fb_w;
++      clamped_h = fb_h;
++      std::fprintf(stderr, "[display] framebuffer clamped to %dx%d (gpu max %d)\n", fb_w, fb_h, kGpuMax);
++    }
++  }
++
++  static int logged_w = -1, logged_h = -1;
++  if (fb_w != logged_w || fb_h != logged_h) {
++    logged_w = fb_w;
++    logged_h = fb_h;
++    std::fprintf(stderr, "[display] framebuffer %dx%d (window %dx%d pixels)\n", fb_w, fb_h, native_fb_w,
++                 native_fb_h);
++  }
++
+   const float scale = SDL_GetWindowDisplayScale(g_window);
+   return {
+       .width = static_cast<uint32_t>(width),
+@@ -481,13 +680,108 @@ void set_title(const char* title) {
+   TRY_WARN(SDL_SetWindowTitle(g_window, title), "Failed to set window title: {}", SDL_GetError());
+ }
+ 
++void set_startup_window_mode(int mode) {
++  g_startupWindowMode = mode < 0 || mode > 2 ? -1 : mode;
++}
++
++void set_window_mode(int mode, int logical_w, int logical_h) {
++  if (mode < 0 || mode > 2)
++    mode = 0;
++#if TARGET_OS_IOS || TARGET_OS_TV
++  // A phone or a TV has one full-screen picture; a window setting from a Mac's
++  // settings file must not shrink it.
++  mode = 2;
++  logical_w = logical_h = 0;
++#endif
++  if (g_window == nullptr) {
++    set_startup_window_mode(mode);
++    if (logical_w >= 320 && logical_h >= 240) {
++      g_windowedW = logical_w;
++      g_windowedH = logical_h;
++    }
++    return;
++  }
++  // A later settings apply (resolution, volume) must not snap the window back.
++  if (mode == g_windowMode)
++    return;
++  if (g_windowMode == 0)
++    remember_windowed_size();
++  // Keep a real windowed size. The passed size fills in when all we have is
++  // the covered desktop size from before the first resize landed.
++  if ((g_windowedW < 640 || g_windowedH < 480 || near_desktop(g_windowedW, g_windowedH)) &&
++      logical_w >= 640 && logical_h >= 480 && !near_desktop(logical_w, logical_h)) {
++    g_windowedW = logical_w;
++    g_windowedH = logical_h;
++  }
++  g_windowMode = mode;
++  std::fprintf(stderr, "[window] mode %s\n",
++               mode == 0 ? "windowed" : mode == 1 ? "borderless" : "fullscreen");
++  if (mode == 2) {
++    TRY_WARN(SDL_SetWindowBordered(g_window, true), "Failed to set window border: {}", SDL_GetError());
++    TRY_WARN(SDL_SetWindowResizable(g_window, true), "Failed to set window resizable: {}", SDL_GetError());
++    TRY_WARN(SDL_SetWindowFullscreen(g_window, true), "Failed to set window fullscreen: {}", SDL_GetError());
++    SDL_SyncWindow(g_window);
++    return;
++  }
++  TRY_WARN(SDL_SetWindowFullscreen(g_window, false), "Failed to leave fullscreen: {}", SDL_GetError());
++  if (mode == 1) {
++    TRY_WARN(SDL_SetWindowBordered(g_window, false), "Failed to set window border: {}", SDL_GetError());
++    TRY_WARN(SDL_SetWindowResizable(g_window, false), "Failed to set window resizable: {}", SDL_GetError());
++    Sint32 dw = 0, dh = 0;
++    if (desktop_logical_size(&dw, &dh))
++      TRY_WARN(SDL_SetWindowSize(g_window, dw, dh), "Failed to set window size: {}", SDL_GetError());
++    TRY_WARN(SDL_SetWindowPosition(g_window, 0, 0), "Failed to place window: {}", SDL_GetError());
++    SDL_SyncWindow(g_window);
++    pin_borderless_to_origin();
++    return;
++  }
++  Sint32 w = g_windowedW;
++  Sint32 h = g_windowedH;
++  clamp_windowed(&w, &h);
++  g_windowedW = w;
++  g_windowedH = h;
++  TRY_WARN(SDL_SetWindowBordered(g_window, true), "Failed to set window border: {}", SDL_GetError());
++  TRY_WARN(SDL_SetWindowResizable(g_window, true), "Failed to set window resizable: {}", SDL_GetError());
++  TRY_WARN(SDL_RestoreWindow(g_window), "Failed to un-maximize window: {}", SDL_GetError());
++  TRY_WARN(SDL_SetWindowSize(g_window, w, h), "Failed to set window size: {}", SDL_GetError());
++  TRY_WARN(SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED),
++           "Failed to center window: {}", SDL_GetError());
++  SDL_SyncWindow(g_window);
++  std::fprintf(stderr, "[window] windowed %dx%d\n", w, h);
++}
++
++void get_windowed_size(int* width, int* height) {
++  if (g_window == nullptr) {
++    if (width != nullptr)
++      *width = 0;
++    if (height != nullptr)
++      *height = 0;
++    return;
++  }
++  remember_windowed_size();
++  if (width != nullptr)
++    *width = g_windowedW;
++  if (height != nullptr)
++    *height = g_windowedH;
++}
++
+ void set_fullscreen(bool fullscreen) {
+-  TRY_WARN(SDL_SetWindowFullscreen(g_window, fullscreen), "Failed to set window fullscreen: {}", SDL_GetError());
++  set_window_mode(fullscreen ? 2 : 0, g_windowedW, g_windowedH);
+ }
+ 
+ bool get_fullscreen() { return (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0u; }
+ 
++void lock_minimum_size() {
++  if (g_window == nullptr || g_windowMode != 0)
++    return;
++  SDL_SetWindowMinimumSize(g_window, 640, 480);
++}
++
+ void set_window_size(uint32_t width, uint32_t height) {
++  // Borderless and fullscreen already cover the panel. Resizing them to the
++  // picture aspect makes a frame wider than the screen.
++  if (g_windowMode != 0)
++    return;
+   TRY_WARN(SDL_RestoreWindow(g_window), "Failed to un-maximize window: {}", SDL_GetError());
+   TRY_WARN(SDL_SetWindowSize(g_window, width, height), "Failed to set window size: {}", SDL_GetError());
+ }
+@@ -524,6 +818,26 @@ void set_frame_buffer_scale(float scale) {
    request_frame_buffer_resize();
  }
  
@@ -11176,10 +10325,25 @@ index 74864c3..7de260e 100644
    if (g_frameBufferAspectFit == fit) {
      return;
 diff --git a/graphics/aurora/lib/window.hpp b/graphics/aurora/lib/window.hpp
-index b741e17..ceb1ce9 100644
+index b741e17..f4d1e22 100644
 --- a/graphics/aurora/lib/window.hpp
 +++ b/graphics/aurora/lib/window.hpp
-@@ -49,7 +49,11 @@ void set_window_position(uint32_t x, uint32_t y);
+@@ -43,13 +43,26 @@ bool is_presentable() noexcept;
+ void set_surface_ready(bool ready) noexcept;
+ void set_title(const char* title);
+ void set_fullscreen(bool fullscreen);
++// 0 windowed, 1 borderless, 2 fullscreen. Call before create_window.
++void set_startup_window_mode(int mode);
++// Switch mode. logical_w/h is the remembered windowed size in points.
++// No change when the window is already in that mode.
++void set_window_mode(int mode, int logical_w, int logical_h);
++void get_windowed_size(int* width, int* height);
++// 640×480. Hyprland uses this as the window size if it is set before the
++// first buffer is committed, so call it only after a frame has been shown.
++void lock_minimum_size();
+ bool get_fullscreen();
+ void set_window_size(uint32_t width, uint32_t height);
+ void set_window_position(uint32_t x, uint32_t y);
  void center_window();
  void request_frame_buffer_resize();
  void set_frame_buffer_scale(float scale);
@@ -15274,6 +14438,220 @@ index f09a3c0..268614f 100644
    test_logic_op_table();
    test_plan_logic_op_exact();
    test_plan_logic_op_approx();
+diff --git a/include/core/cpu.h b/include/core/cpu.h
+index f416854..5c3b437 100644
+--- a/include/core/cpu.h
++++ b/include/core/cpu.h
+@@ -103,14 +103,94 @@ bool cpu_alloc_mem2(CPUState* cpu, u32 size); //mem 2 only exists after first al
+ void cpu_free(CPUState* cpu);
+ void cpu_reset(CPUState* cpu);
+ 
+-u64  mem_read64(CPUState* cpu, u32 addr);
+-void mem_write64(CPUState* cpu, u32 addr, u64 value);
+-u32  mem_read32(CPUState* cpu, u32 addr);
+-void mem_write32(CPUState* cpu, u32 addr, u32 value);
+-u16  mem_read16(CPUState* cpu, u32 addr);
+-void mem_write16(CPUState* cpu, u32 addr, u16 value);
+-u8   mem_read8(CPUState* cpu, u32 addr);
+-void mem_write8(CPUState* cpu, u32 addr, u8 value);
++// Guest memory. The 24 MB of main RAM (0x8... cached, 0xC... uncached) is the
++// overwhelming majority of every access, so that case is inline: a call out per
++// load and store costs more than the access itself. Anything else (MMIO, MEM2,
++// an address with no mapping) falls back to the slow path in cpu.c.
++u64  mem_read64_slow(CPUState* cpu, u32 addr);
++void mem_write64_slow(CPUState* cpu, u32 addr, u64 value);
++u32  mem_read32_slow(CPUState* cpu, u32 addr);
++void mem_write32_slow(CPUState* cpu, u32 addr, u32 value);
++u16  mem_read16_slow(CPUState* cpu, u32 addr);
++void mem_write16_slow(CPUState* cpu, u32 addr, u16 value);
++u8   mem_read8_slow(CPUState* cpu, u32 addr);
++void mem_write8_slow(CPUState* cpu, u32 addr, u8 value);
++
++// A store invalidates a reservation on the same 32-byte line.
++static inline void cpu_clear_reservation(CPUState* cpu, u32 addr) {
++    if (cpu->reserve_valid && ((cpu->reserve_addr ^ addr) & ~31u) == 0)
++        cpu->reserve_valid = false;
++}
++
++static inline u8* cpu_ram_ptr(CPUState* cpu, u32 addr, u32 size) {
++    u32 off = addr - GC_RAM_BASE;
++    if (off < cpu->ram_size && cpu->ram_size - off >= size)
++        return cpu->ram + off;
++    off = addr - GC_RAM_UNCACHED;
++    if (off < cpu->ram_size && cpu->ram_size - off >= size)
++        return cpu->ram + off;
++    return 0;
++}
++
++static inline u64 mem_read64(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 8);
++    return host != 0 ? read_be64(host) : mem_read64_slow(cpu, addr);
++}
++
++static inline void mem_write64(CPUState* cpu, u32 addr, u64 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 8);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        write_be64(host, value);
++        return;
++    }
++    mem_write64_slow(cpu, addr, value);
++}
++
++static inline u32 mem_read32(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 4);
++    return host != 0 ? read_be32(host) : mem_read32_slow(cpu, addr);
++}
++
++static inline void mem_write32(CPUState* cpu, u32 addr, u32 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 4);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        write_be32(host, value);
++        return;
++    }
++    mem_write32_slow(cpu, addr, value);
++}
++
++static inline u16 mem_read16(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 2);
++    return host != 0 ? read_be16(host) : mem_read16_slow(cpu, addr);
++}
++
++static inline void mem_write16(CPUState* cpu, u32 addr, u16 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 2);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        write_be16(host, value);
++        return;
++    }
++    mem_write16_slow(cpu, addr, value);
++}
++
++static inline u8 mem_read8(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 1);
++    return host != 0 ? *host : mem_read8_slow(cpu, addr);
++}
++
++static inline void mem_write8(CPUState* cpu, u32 addr, u8 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 1);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        *host = value;
++        return;
++    }
++    mem_write8_slow(cpu, addr, value);
++}
+ 
+ f64 ppc_approx_reciprocal(f64 value);
+ f64 ppc_approx_rsqrt(f64 value);
+diff --git a/include/cpu/cpu.h b/include/cpu/cpu.h
+index f416854..5c3b437 100644
+--- a/include/cpu/cpu.h
++++ b/include/cpu/cpu.h
+@@ -103,14 +103,94 @@ bool cpu_alloc_mem2(CPUState* cpu, u32 size); //mem 2 only exists after first al
+ void cpu_free(CPUState* cpu);
+ void cpu_reset(CPUState* cpu);
+ 
+-u64  mem_read64(CPUState* cpu, u32 addr);
+-void mem_write64(CPUState* cpu, u32 addr, u64 value);
+-u32  mem_read32(CPUState* cpu, u32 addr);
+-void mem_write32(CPUState* cpu, u32 addr, u32 value);
+-u16  mem_read16(CPUState* cpu, u32 addr);
+-void mem_write16(CPUState* cpu, u32 addr, u16 value);
+-u8   mem_read8(CPUState* cpu, u32 addr);
+-void mem_write8(CPUState* cpu, u32 addr, u8 value);
++// Guest memory. The 24 MB of main RAM (0x8... cached, 0xC... uncached) is the
++// overwhelming majority of every access, so that case is inline: a call out per
++// load and store costs more than the access itself. Anything else (MMIO, MEM2,
++// an address with no mapping) falls back to the slow path in cpu.c.
++u64  mem_read64_slow(CPUState* cpu, u32 addr);
++void mem_write64_slow(CPUState* cpu, u32 addr, u64 value);
++u32  mem_read32_slow(CPUState* cpu, u32 addr);
++void mem_write32_slow(CPUState* cpu, u32 addr, u32 value);
++u16  mem_read16_slow(CPUState* cpu, u32 addr);
++void mem_write16_slow(CPUState* cpu, u32 addr, u16 value);
++u8   mem_read8_slow(CPUState* cpu, u32 addr);
++void mem_write8_slow(CPUState* cpu, u32 addr, u8 value);
++
++// A store invalidates a reservation on the same 32-byte line.
++static inline void cpu_clear_reservation(CPUState* cpu, u32 addr) {
++    if (cpu->reserve_valid && ((cpu->reserve_addr ^ addr) & ~31u) == 0)
++        cpu->reserve_valid = false;
++}
++
++static inline u8* cpu_ram_ptr(CPUState* cpu, u32 addr, u32 size) {
++    u32 off = addr - GC_RAM_BASE;
++    if (off < cpu->ram_size && cpu->ram_size - off >= size)
++        return cpu->ram + off;
++    off = addr - GC_RAM_UNCACHED;
++    if (off < cpu->ram_size && cpu->ram_size - off >= size)
++        return cpu->ram + off;
++    return 0;
++}
++
++static inline u64 mem_read64(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 8);
++    return host != 0 ? read_be64(host) : mem_read64_slow(cpu, addr);
++}
++
++static inline void mem_write64(CPUState* cpu, u32 addr, u64 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 8);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        write_be64(host, value);
++        return;
++    }
++    mem_write64_slow(cpu, addr, value);
++}
++
++static inline u32 mem_read32(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 4);
++    return host != 0 ? read_be32(host) : mem_read32_slow(cpu, addr);
++}
++
++static inline void mem_write32(CPUState* cpu, u32 addr, u32 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 4);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        write_be32(host, value);
++        return;
++    }
++    mem_write32_slow(cpu, addr, value);
++}
++
++static inline u16 mem_read16(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 2);
++    return host != 0 ? read_be16(host) : mem_read16_slow(cpu, addr);
++}
++
++static inline void mem_write16(CPUState* cpu, u32 addr, u16 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 2);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        write_be16(host, value);
++        return;
++    }
++    mem_write16_slow(cpu, addr, value);
++}
++
++static inline u8 mem_read8(CPUState* cpu, u32 addr) {
++    u8* host = cpu_ram_ptr(cpu, addr, 1);
++    return host != 0 ? *host : mem_read8_slow(cpu, addr);
++}
++
++static inline void mem_write8(CPUState* cpu, u32 addr, u8 value) {
++    u8* host = cpu_ram_ptr(cpu, addr, 1);
++    if (host != 0) {
++        cpu_clear_reservation(cpu, addr);
++        *host = value;
++        return;
++    }
++    mem_write8_slow(cpu, addr, value);
++}
+ 
+ f64 ppc_approx_reciprocal(f64 value);
+ f64 ppc_approx_rsqrt(f64 value);
 diff --git a/include/gxruntime/aram.h b/include/gxruntime/aram.h
 index 9c2f7bb..6dd6411 100644
 --- a/include/gxruntime/aram.h
@@ -15287,7 +14665,7 @@ index 9c2f7bb..6dd6411 100644
 +
  #endif
 diff --git a/include/gxruntime/aurora_backend.h b/include/gxruntime/aurora_backend.h
-index 6ef4cf4..0009128 100644
+index 6ef4cf4..244277a 100644
 --- a/include/gxruntime/aurora_backend.h
 +++ b/include/gxruntime/aurora_backend.h
 @@ -5,6 +5,7 @@
@@ -15298,13 +14676,17 @@ index 6ef4cf4..0009128 100644
  #include <stdint.h>
  
  #ifdef __cplusplus
-@@ -20,18 +21,32 @@ typedef struct AuroraBackendConfig {
+@@ -20,18 +21,36 @@ typedef struct AuroraBackendConfig {
      bool info_logging;
      bool graphics_logging;
      bool force_untextured;
++    // Open on the display's own mode. The host loads settings before init.
++    bool start_fullscreen;
 +    // Called once ImGui exists and before its first frame: the one time a
 +    // host can add fonts to ImGui's atlas (NULL: none).
 +    void (*imgui_init)(void);
++    // 0 windowed, 1 borderless, 2 fullscreen. -1 follows start_fullscreen.
++    int start_window_mode;
  } AuroraBackendConfig;
  
  bool dol_aurora_initialize(int argc, char** argv,
@@ -15331,7 +14713,7 @@ index 6ef4cf4..0009128 100644
  
  // C2: walk nonzero gxcore GapCounters into the process-global gap_report.
  // Call once before gap_report_write_json on the live Strikers path so
-@@ -40,6 +55,191 @@ void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user);
+@@ -40,6 +59,206 @@ void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user);
  // from shutdown (second call only bumps if counters grew).
  void dol_aurora_flush_gap_report(void);
  
@@ -15464,16 +14846,23 @@ index 6ef4cf4..0009128 100644
 +// Controller vibration (the game's rumble) on or off.
 +void dol_aurora_set_vibration(bool on);
 +// Display aspect: 0 follows the game (4:3, or 16:9 when its 3D projects at
-+// 16:9), 1 = 4:3, 2 = 16:9, 3 = stretch to the window.
++// 16:9), 1 = 4:3, 2 = 16:9, 3 = stretch to the window, 4 = 21:9, 5 = 32:9.
++// 21:9 and 32:9 keep the game's 16:9 view and widen it (wider field of view,
++// side prompts out to the edges). The window stays the size the player set.
 +void dol_aurora_set_aspect_mode(int mode);
 +// Photo mode: show this aspect (width / height) instead while > 0.
 +void dol_aurora_set_photo_aspect(float aspect);
 +// The aspect the picture is shown at now (width / height).
 +float dol_aurora_display_aspect(void);
 +// Render resolution: 0 = the window's pixels, else exactly this many lines
-+// (720, 1080, ...), as wide as the display aspect, scaled to the window.
++// (720, 1080, 1440, 2160), as wide as the display aspect. Taller than the
++// window is drawn and scaled to fit. Width and height stay within 16384.
 +void dol_aurora_set_render_height(int lines);
 +void dol_aurora_set_fullscreen(bool fullscreen);
++// 0 windowed, 1 borderless, 2 fullscreen. logical_w/h is the remembered
++// windowed size in points. No change when the window is already in that mode.
++void dol_aurora_set_window_mode(int mode, int logical_w, int logical_h);
++void dol_aurora_get_windowed_size(int* width, int* height);
 +// The window's (and on macOS the Dock's) icon, from RGBA8 pixels.
 +void dol_aurora_set_window_icon(const uint8_t* rgba, uint32_t width, uint32_t height);
 +// Widescreen HUD: move a squeezed 4:3 HUD's corner elements to the edges.
@@ -15495,20 +14884,28 @@ index 6ef4cf4..0009128 100644
 +// picture while HDR is on (0 none, 1 peak, 2 the picture, 3 black).
 +void dol_aurora_set_hdr_levels(float paper_nits, float peak_nits, float black);
 +void dol_aurora_set_hdr_pattern(int pattern);
++// Picture brightness, as a scale on the light. 1 leaves the picture as it is.
++// Applied on the way to the window, HDR or not. Menus are left alone.
++void dol_aurora_set_picture_gain(float gain);
 +// Audio queued ahead of the output before playback starts (latency vs. gaps).
 +void dol_aurora_set_audio_buffer_ms(int ms);
 +// Frame rate (frames in between, blended from the last two game frames, on a
-+// screen faster than the game's 60): 60 = off, anything else = on, at the
-+// screen's rate (a fullscreen PC window switches the display to hz first
-+// when it has that rate). screen_refresh: the screen's rate in Hz, as measured (presenting
-+// one picture several times in a row) or, before that, as reported;
-+// measure_screen measures it again at the next frame. frames_between: they
-+// are being drawn now.
++// screen faster than the game's 60): 0 = follow a display that can vary its
++// rate, 60 = off, anything else = on, at that rate (a fullscreen PC window
++// switches the display to hz first when it has that rate). The game's own
++// clock stays at 60 either way. screen_refresh: the screen's rate in Hz, as
++// measured (presenting one picture several times in a row) or, before that,
++// as reported; measure_screen measures it again at the next frame.
++// frames_between: they are being drawn now. variable_refresh: the window's
++// display can run slower and faster than one fixed rate.
 +void dol_aurora_set_frame_rate(int hz);
++bool dol_aurora_variable_refresh(void);
 +// Fast-forwarding: each frame is shown as soon as it is ready, without frames
 +// in between or pacing, so the game can run faster than the screen.
 +void dol_aurora_set_fast_forward(bool on);
 +int dol_aurora_screen_refresh(void);
++// Frames the game has presented so far (the FPS counter's own count).
++unsigned long long dol_aurora_present_count(void);
 +void dol_aurora_measure_screen(void);
 +bool dol_aurora_frames_between(void);
 +// The rates to offer, slowest first (up to max; returns how many): 60, the
@@ -15738,26 +15135,28 @@ index 2c0e5ff..be88d3e 100644
      if (ax != NULL)
          ax->log = enabled;
 diff --git a/src/core/cpu.c b/src/core/cpu.c
-index 2f13110..2424912 100644
+index 2f13110..4503d33 100644
 --- a/src/core/cpu.c
 +++ b/src/core/cpu.c
 @@ -168,7 +168,12 @@ static u32 exception_msr(u32 old_msr, u32 exception) {
      return next;
  }
  
+-u64 mem_read64(CPUState* cpu, u32 addr) {
 +static int g_load_watch;
 +static void load_watch(CPUState* cpu, u32 addr, u32 size);
 +
- u64 mem_read64(CPUState* cpu, u32 addr) {
++u64 mem_read64_slow(CPUState* cpu, u32 addr) {
 +    if (g_load_watch != 0)
 +        load_watch(cpu, addr, 8u);
      u32 avail;
      u8* host = resolve_addr(cpu, addr, &avail);
      if (!host || avail < 8) {
-@@ -180,6 +185,79 @@ u64 mem_read64(CPUState* cpu, u32 addr) {
+@@ -180,7 +185,80 @@ u64 mem_read64(CPUState* cpu, u32 addr) {
      return read_be64(host);
  }
  
+-void mem_write64(CPUState* cpu, u32 addr, u64 value) {
 +// ED_STORE_WATCH=addr[:len] (debug): report guest stores into the range with
 +// the storing instruction, to find what overwrites guest memory. Generated
 +// code stores pc at block starts only: generate with DOLRECOMP_EXACT_PC=1 for
@@ -15831,9 +15230,10 @@ index 2f13110..2424912 100644
 +            cpu->pc, cpu->lr, addr, size, cpu->gpr[3], cpu->gpr[4], cpu->gpr[5]);
 +}
 +
- void mem_write64(CPUState* cpu, u32 addr, u64 value) {
++void mem_write64_slow(CPUState* cpu, u32 addr, u64 value) {
      u32 avail;
      u8* host = resolve_addr(cpu, addr, &avail);
+     if (!host || avail < 8) {
 @@ -191,11 +269,15 @@ void mem_write64(CPUState* cpu, u32 addr, u64 value) {
          fprintf(stderr, "warn: write64 to unmapped 0x%08X\n", addr);
          return;
@@ -15844,9 +15244,19 @@ index 2f13110..2424912 100644
      write_be64(host, value);
  }
  
- u32 mem_read32(CPUState* cpu, u32 addr) {
+-u32 mem_read32(CPUState* cpu, u32 addr) {
++u32 mem_read32_slow(CPUState* cpu, u32 addr) {
 +    if (g_load_watch != 0)
 +        load_watch(cpu, addr, 4u);
+     u32 avail;
+     u8* host = resolve_addr(cpu, addr, &avail);
+     if (!host || avail < 4) {
+@@ -207,7 +289,7 @@ u32 mem_read32(CPUState* cpu, u32 addr) {
+     return read_be32(host);
+ }
+ 
+-void mem_write32(CPUState* cpu, u32 addr, u32 value) {
++void mem_write32_slow(CPUState* cpu, u32 addr, u32 value) {
      u32 avail;
      u8* host = resolve_addr(cpu, addr, &avail);
      if (!host || avail < 4) {
@@ -15860,9 +15270,19 @@ index 2f13110..2424912 100644
      write_be32(host, value);
  }
  
- u16 mem_read16(CPUState* cpu, u32 addr) {
+-u16 mem_read16(CPUState* cpu, u32 addr) {
++u16 mem_read16_slow(CPUState* cpu, u32 addr) {
 +    if (g_load_watch != 0)
 +        load_watch(cpu, addr, 2u);
+     u32 avail;
+     u8* host = resolve_addr(cpu, addr, &avail);
+     if (!host || avail < 2) {
+@@ -234,7 +320,7 @@ u16 mem_read16(CPUState* cpu, u32 addr) {
+     return read_be16(host);
+ }
+ 
+-void mem_write16(CPUState* cpu, u32 addr, u16 value) {
++void mem_write16_slow(CPUState* cpu, u32 addr, u16 value) {
      u32 avail;
      u8* host = resolve_addr(cpu, addr, &avail);
      if (!host || avail < 2) {
@@ -15876,9 +15296,19 @@ index 2f13110..2424912 100644
      write_be16(host, value);
  }
  
- u8 mem_read8(CPUState* cpu, u32 addr) {
+-u8 mem_read8(CPUState* cpu, u32 addr) {
++u8 mem_read8_slow(CPUState* cpu, u32 addr) {
 +    if (g_load_watch != 0)
 +        load_watch(cpu, addr, 1u);
+     u32 avail;
+     u8* host = resolve_addr(cpu, addr, &avail);
+     if (!host) {
+@@ -261,7 +351,7 @@ u8 mem_read8(CPUState* cpu, u32 addr) {
+     return *host;
+ }
+ 
+-void mem_write8(CPUState* cpu, u32 addr, u8 value) {
++void mem_write8_slow(CPUState* cpu, u32 addr, u8 value) {
      u32 avail;
      u8* host = resolve_addr(cpu, addr, &avail);
      if (!host) {
