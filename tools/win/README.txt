@@ -38,3 +38,19 @@ doing.
 
 Source and licences: https://github.com/griches/EternalDarknessRecomp
 (licenses\ holds every component's licence text).
+
+Building it on the Mac (MSVC ABI, no Windows machine)
+-----------------------------------------------------
+The xwin route produces a Windows binary from this Mac:
+
+  brew install llvm ninja cmake
+  xwin --accept-license splat --output /opt/xwin
+  export XWIN_DIR=/opt/xwin
+  tools/win/build-win-cross.sh
+
+That builds SDL for the MSVC ABI, then the game with Dawn from source (its
+Direct3D 12 backend needs the Windows SDK headers, which is what xwin
+provides; mingw's headers stop at DXProgrammableCapture.h). It does not give
+you a way to run it on the Mac: Wine 10 launches the upstream Windows build
+but Dawn finds no Direct3D 12 adapter there and falls back to the null
+backend, which aborts on its first staging buffer. Running it needs Windows.
