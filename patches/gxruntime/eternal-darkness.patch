@@ -9502,7 +9502,7 @@ index 0000000..3d12743
 +
 +}  // namespace aurora::webgpu
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..3bc2222 100644
+index 7aff76e..2331873 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
 @@ -1,21 +1,36 @@
@@ -9897,8 +9897,8 @@ index 7aff76e..3bc2222 100644
 +    logged_in_h = source.size.height;
 +    logged_out_w = width;
 +    logged_out_h = height;
-+    std::fprintf(stderr, "[fsr] EASU+RCAS %ux%u -> %ux%u\n", logged_in_w, logged_in_h, logged_out_w,
-+                 logged_out_h);
++    std::fprintf(stderr, "[fsr] EASU+RCAS %ux%u -> %ux%u (%s)\n", logged_in_w, logged_in_h, logged_out_w,
++                 logged_out_h, linear ? "linear source, sRGB encode round trip" : "perceptual source");
 +  }
 +  const FsrUniforms easuUniform{
 +      .in_w = static_cast<float>(source.size.width),
