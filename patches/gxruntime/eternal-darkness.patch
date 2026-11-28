@@ -9502,7 +9502,7 @@ index 0000000..3d12743
 +
 +}  // namespace aurora::webgpu
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..2331873 100644
+index 7aff76e..5166744 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
 @@ -1,21 +1,36 @@
@@ -9623,7 +9623,26 @@ index 7aff76e..2331873 100644
      if (supports(wgpu::PresentMode::FifoRelaxed)) {
        return wgpu::PresentMode::FifoRelaxed;
      }
-@@ -530,6 +590,215 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+@@ -251,13 +311,16 @@ uint32_t viewport_extent(float value) noexcept {
+ 
+ } // namespace
+ 
+-TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled) {
++TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled,
++                                         wgpu::TextureFormat wanted_format) {
+   const wgpu::Extent3D size{
+       .width = width,
+       .height = height,
+       .depthOrArrayLayers = 1,
+   };
+-  const auto format = g_graphicsConfig.surfaceConfiguration.format;
++  const auto format = wanted_format != wgpu::TextureFormat::Undefined
++                          ? wanted_format
++                          : g_graphicsConfig.surfaceConfiguration.format;
+   uint32_t sampleCount = 1;
+   if (multisampled) {
+     sampleCount = g_graphicsConfig.msaaSamples;
+@@ -530,6 +593,215 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
    };
    g_CopyPremultipliedAlphaPipeline =
        make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
@@ -9839,7 +9858,7 @@ index 7aff76e..2331873 100644
  }
  
  void create_resample_pipeline() {
-@@ -614,6 +883,21 @@ void create_resample_pipeline() {
+@@ -614,6 +886,21 @@ void create_resample_pipeline() {
        .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
    };
    g_ResampleUniformBuffer = g_device.CreateBuffer(&uniformBufferDescriptor);
@@ -9861,7 +9880,7 @@ index 7aff76e..2331873 100644
  }
  
  wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
-@@ -635,6 +919,136 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
+@@ -635,6 +922,140 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
    return g_device.CreateBindGroup(&bindGroupDescriptor);
  }
  
@@ -9881,13 +9900,17 @@ index 7aff76e..2331873 100644
 +                                      const Viewport& viewport) {
 +  const uint32_t width = viewport_extent(viewport.width);
 +  const uint32_t height = viewport_extent(viewport.height);
++  // Both targets keep the source's format. Under HDR the surface is 16-float
++  // (linear scRGB); keeping the 8-bit picture 8-bit here means the present
++  // pipeline converts it exactly as it converts the un-upscaled XFB, instead
++  // of handing it linear-looking values that would lose the sRGB decode.
 +  if (!g_resampledFrameBuffer.view || g_resampledFrameBuffer.size.width != width ||
 +      g_resampledFrameBuffer.size.height != height || g_resampledFrameBuffer.format != source.format) {
-+    g_resampledFrameBuffer = create_render_texture(width, height, false);
++    g_resampledFrameBuffer = create_render_texture(width, height, false, source.format);
 +  }
 +  if (!g_upscaledFrameBuffer.view || g_upscaledFrameBuffer.size.width != width ||
 +      g_upscaledFrameBuffer.size.height != height || g_upscaledFrameBuffer.format != source.format) {
-+    g_upscaledFrameBuffer = create_render_texture(width, height, false);
++    g_upscaledFrameBuffer = create_render_texture(width, height, false, source.format);
 +  }
 +  const bool linear = format_is_linear(source.format);
 +  static uint32_t logged_in_w = 0, logged_in_h = 0, logged_out_w = 0, logged_out_h = 0;
@@ -9998,7 +10021,7 @@ index 7aff76e..2331873 100644
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport) {
    const auto& source = present_source();
    const uint32_t width = viewport_extent(viewport.width);
-@@ -644,11 +1058,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
+@@ -644,11 +1065,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
      g_resampledFrameBuffer = create_render_texture(width, height, false);
    }
  
@@ -10033,7 +10056,7 @@ index 7aff76e..2331873 100644
    ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
    g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
  
-@@ -764,6 +1200,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -764,6 +1207,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
      dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;
      dawnInstanceDescriptor.backendValidationLevel = dawn::native::BackendValidationLevel::Disabled;
      dawnInstanceDescriptor.SetLoggingCallback(wgpu_log);
@@ -10063,7 +10086,7 @@ index 7aff76e..2331873 100644
  #ifdef TRACY_ENABLE
      dawnInstanceDescriptor.platform = tracy_dawn_platform();
  #endif
-@@ -916,6 +1375,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -916,6 +1382,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
          }
          requiredFeatures.push_back(feature);
        }
@@ -10076,7 +10099,7 @@ index 7aff76e..2331873 100644
        if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
          // Dawn devices are not thread-safe by default, and Aurora touches the
          // device from the app thread (plane_capture / efb_readback buffer
-@@ -932,6 +1397,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -932,6 +1404,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        if (feature == wgpu::FeatureName::TimestampQuery) {
          requiredFeatures.push_back(feature);
        }
@@ -10088,7 +10111,7 @@ index 7aff76e..2331873 100644
  #endif
      }
      // Stash for GraphicsConfig fill after device create (device request below).
-@@ -1043,6 +1513,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1043,6 +1520,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    auto presentMode = best_present_mode(g_config.vsync);
    Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
             magic_enum::enum_name(presentMode));
@@ -10099,7 +10122,7 @@ index 7aff76e..2331873 100644
    const auto size = window::get_window_size();
    // Prefer device.HasFeature after successful request (adapter advertised + device accepted).
    const bool dualSrc =
-@@ -1051,7 +1525,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1051,7 +1532,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        .surfaceConfiguration =
            wgpu::SurfaceConfiguration{
                .format = surfaceFormat,
@@ -10112,7 +10135,7 @@ index 7aff76e..2331873 100644
                .width = size.native_fb_width,
                .height = size.native_fb_height,
                .presentMode = presentMode,
-@@ -1073,6 +1551,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1073,6 +1558,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    return true;
  }
  
@@ -10144,7 +10167,7 @@ index 7aff76e..2331873 100644
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
-@@ -1081,8 +1584,18 @@ void shutdown() {
+@@ -1081,8 +1591,18 @@ void shutdown() {
    g_CopyPipeline = {};
    g_CopyPremultipliedAlphaPipeline = {};
    g_CopyBindGroup = {};
@@ -10163,7 +10186,7 @@ index 7aff76e..2331873 100644
    g_ResampleUniformBuffer = {};
    g_resampledFrameBuffer = {};
    g_frameBuffer = {};
-@@ -1123,9 +1636,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1123,9 +1643,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
    surfaceConfiguration.device = g_device;
@@ -10173,8 +10196,8 @@ index 7aff76e..2331873 100644
 +  if (g_hdrActive)
 +    surfaceConfiguration.format = hdr_surface_format();
 +  if (g_presentFormat != surfaceConfiguration.format)
-+    Log.info("Present format {} (HDR {})", magic_enum::enum_name(surfaceConfiguration.format),
-+             g_hdrActive ? "on" : "off");
++    std::fprintf(stderr, "[hdr] present format %s (HDR %s)\n",
++                 magic_enum::enum_name(surfaceConfiguration.format).data(), g_hdrActive ? "on" : "off");
 +  g_presentFormat = surfaceConfiguration.format;
    {
      window::SurfaceLock surfaceLock;
@@ -10183,7 +10206,7 @@ index 7aff76e..2331873 100644
    }
    g_frameBuffer = create_render_texture(width, height, true);
    g_frameBufferResolved = create_render_texture(width, height, false);
-@@ -1133,6 +1656,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1133,6 +1663,97 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_CopyBindGroup = create_copy_bind_group(present_source());
  }
  
@@ -10239,6 +10262,16 @@ index 7aff76e..2331873 100644
 +
 +bool hdr_available() noexcept {
 +  const auto format = hdr_surface_format();
++  static bool logged = false;
++  if (!logged) {
++    logged = true;
++    std::fprintf(stderr, "[hdr] device formats:");
++    for (size_t i = 0; i < g_surfaceCapabilities.formatCount; ++i)
++      std::fprintf(stderr, " %s", magic_enum::enum_name(g_surfaceCapabilities.formats[i]).data());
++    std::fprintf(stderr, " | wanted %d, HDR format %s, display %d, active %d, present %s\n",
++                 g_hdrWanted ? 1 : 0, magic_enum::enum_name(format).data(), display_shows_hdr() ? 1 : 0,
++                 g_hdrActive ? 1 : 0, magic_enum::enum_name(g_presentFormat).data());
++  }
 +  for (size_t i = 0; format != wgpu::TextureFormat::Undefined && i < g_surfaceCapabilities.formatCount; ++i)
 +    if (g_surfaceCapabilities.formats[i] == format)
 +      return display_shows_hdr();
@@ -10272,10 +10305,10 @@ index 7aff76e..2331873 100644
    gfx::gpu_synchronize();
    if (!g_instance || !g_device) {
 diff --git a/graphics/aurora/lib/webgpu/gpu.hpp b/graphics/aurora/lib/webgpu/gpu.hpp
-index cd65d98..fdc204a 100644
+index cd65d98..caf11e6 100644
 --- a/graphics/aurora/lib/webgpu/gpu.hpp
 +++ b/graphics/aurora/lib/webgpu/gpu.hpp
-@@ -60,6 +60,26 @@ extern bool g_bcTexturesSupported;
+@@ -60,12 +60,33 @@ extern bool g_bcTexturesSupported;
  extern bool g_astcTexturesSupported;
  extern bool g_textureComponentSwizzleSupported;
  
@@ -10302,7 +10335,15 @@ index cd65d98..fdc204a 100644
  bool initialize(AuroraBackend backend, bool allowCpu);
  void shutdown();
  void release_surface() noexcept;
-@@ -73,6 +93,15 @@ AuroraSampler get_resampler() noexcept;
+ bool refresh_surface(bool recreate = true);
+ void resize_swapchain(uint32_t width, uint32_t height, uint32_t nativeWidth, uint32_t nativeHeight, bool force = false);
+-TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled);
++TextureWithSampler create_render_texture(uint32_t width, uint32_t height, bool multisampled,
++                                         wgpu::TextureFormat format = wgpu::TextureFormat::Undefined);
+ const TextureWithSampler& present_source() noexcept;
+ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source);
+ void set_resampler(AuroraSampler sampler) noexcept;
+@@ -73,6 +94,15 @@ AuroraSampler get_resampler() noexcept;
  Viewport calculate_present_viewport(uint32_t surface_width, uint32_t surface_height, uint32_t content_width,
                                      uint32_t content_height) noexcept;
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport);
@@ -10318,7 +10359,7 @@ index cd65d98..fdc204a 100644
  void draw_clear(const wgpu::RenderPassEncoder& pass, bool clearColor, bool clearAlpha, bool clearDepth,
                  const Vec4<float>& clearColorValue, float clearDepthValue);
  
-@@ -81,4 +110,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
+@@ -81,4 +111,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
  void cache_prune();
  void cache_shutdown();
  
