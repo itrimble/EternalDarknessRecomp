@@ -9849,20 +9849,24 @@ index c8c9549..632b2b9 100644
 -
 -#endif
 diff --git a/graphics/aurora/lib/window.cpp b/graphics/aurora/lib/window.cpp
-index 74864c3..580f004 100644
+index 74864c3..79edfb3 100644
 --- a/graphics/aurora/lib/window.cpp
 +++ b/graphics/aurora/lib/window.cpp
-@@ -29,6 +29,9 @@ extern "C" void Android_UnlockActivityMutex(void);
+@@ -29,6 +29,13 @@ extern "C" void Android_UnlockActivityMutex(void);
  
  #include <algorithm>
  #include <atomic>
 +#include <cstdlib>
 +#include <cstdio>
++// getpid() is only used by the Hyprland borderless pin below; the include is
++// Unix-only so the file compiles for the Windows and tvOS targets too.
++#if defined(__unix__) || defined(__APPLE__)
 +#include <unistd.h>
++#endif
  #include <vector>
  
  #include "rmlui.hpp"
-@@ -41,7 +44,13 @@ Module Log("aurora::window");
+@@ -41,7 +48,13 @@ Module Log("aurora::window");
  SDL_Window* g_window;
  SDL_Renderer* g_renderer;
  float g_frameBufferScale = 0.f;
@@ -9876,7 +9880,7 @@ index 74864c3..580f004 100644
  // F2 metric surface: when both non-zero, EFB (fb_width/fb_height) is forced
  // to this size regardless of SDL window / display scale / aspect-fit.
  uint32_t g_fixedEfbWidth = 0;
-@@ -56,6 +65,64 @@ std::atomic_bool g_surfaceReady = true;
+@@ -56,6 +69,64 @@ std::atomic_bool g_surfaceReady = true;
  #endif
  bool g_lastPaused = false;
  bool g_gotFocus = false;
@@ -9941,7 +9945,7 @@ index 74864c3..580f004 100644
  
  bool operator==(const AuroraWindowSize& lhs, const AuroraWindowSize& rhs) {
    return lhs.width == rhs.width && lhs.height == rhs.height && lhs.fb_width == rhs.fb_width &&
-@@ -95,6 +162,9 @@ void resize_swapchain() noexcept {
+@@ -95,6 +166,9 @@ void resize_swapchain() noexcept {
        Log.info("Display scale changed to {}", size.scale);
      }
    }
@@ -9951,7 +9955,7 @@ index 74864c3..580f004 100644
    g_windowSize = size;
    if (g_renderer != nullptr) {
      SDL_SetRenderLogicalPresentation(g_renderer, static_cast<int>(size.native_fb_width),
-@@ -171,6 +241,7 @@ void process_event(SDL_Event& event) {
+@@ -171,6 +245,7 @@ void process_event(SDL_Event& event) {
      break;
    }
    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
@@ -9959,7 +9963,7 @@ index 74864c3..580f004 100644
      resize_swapchain();
      g_events.push_back(AuroraEvent{
          .type = AURORA_WINDOW_RESIZED,
-@@ -254,6 +325,9 @@ const AuroraEvent* poll_events() {
+@@ -254,6 +329,9 @@ const AuroraEvent* poll_events() {
        break;
      }
    }
@@ -9969,7 +9973,7 @@ index 74864c3..580f004 100644
    g_events.push_back(AuroraEvent{
        .type = AURORA_NONE,
    });
-@@ -261,34 +335,69 @@ const AuroraEvent* poll_events() {
+@@ -261,34 +339,69 @@ const AuroraEvent* poll_events() {
  }
  
  bool create_window(AuroraBackend backend) {
@@ -10047,7 +10051,7 @@ index 74864c3..580f004 100644
  
    const auto props = SDL_CreateProperties();
    TRY(SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, g_config.appName), "Failed to set {}: {}",
-@@ -310,7 +419,8 @@ bool create_window(AuroraBackend backend) {
+@@ -310,7 +423,8 @@ bool create_window(AuroraBackend backend) {
      Log.error("Failed to create window: {}", SDL_GetError());
      return false;
    }
@@ -10057,7 +10061,7 @@ index 74864c3..580f004 100644
    set_window_icon();
    return true;
  }
-@@ -343,14 +453,66 @@ void destroy_window() {
+@@ -343,14 +457,66 @@ void destroy_window() {
    }
  }
  
@@ -10126,7 +10130,7 @@ index 74864c3..580f004 100644
    TRY(SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"), "Error setting {}: {}", SDL_HINT_ORIENTATIONS,
        SDL_GetError());
    TRY(SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_VIDEO), "Error initializing SDL: {}", SDL_GetError());
-@@ -401,6 +563,17 @@ AuroraWindowSize get_window_size() {
+@@ -401,6 +567,17 @@ AuroraWindowSize get_window_size() {
    if (g_fixedEfbWidth > 0u && g_fixedEfbHeight > 0u) {
      fb_w = static_cast<int>(g_fixedEfbWidth);
      fb_h = static_cast<int>(g_fixedEfbHeight);
@@ -10144,7 +10148,7 @@ index 74864c3..580f004 100644
    } else {
      if (g_frameBufferScale > 0.f) {
        const auto [baseW, baseH] = vi::configured_fb_size();
-@@ -413,14 +586,40 @@ AuroraWindowSize get_window_size() {
+@@ -413,14 +590,40 @@ AuroraWindowSize get_window_size() {
      if (g_frameBufferAspectFit) {
        const auto [baseW, baseH] = vi::configured_fb_size();
        if (baseW > 0 && baseH > 0) {
@@ -10187,7 +10191,7 @@ index 74864c3..580f004 100644
    const float scale = SDL_GetWindowDisplayScale(g_window);
    return {
        .width = static_cast<uint32_t>(width),
-@@ -481,13 +680,108 @@ void set_title(const char* title) {
+@@ -481,13 +684,108 @@ void set_title(const char* title) {
    TRY_WARN(SDL_SetWindowTitle(g_window, title), "Failed to set window title: {}", SDL_GetError());
  }
  
@@ -10297,7 +10301,7 @@ index 74864c3..580f004 100644
    TRY_WARN(SDL_RestoreWindow(g_window), "Failed to un-maximize window: {}", SDL_GetError());
    TRY_WARN(SDL_SetWindowSize(g_window, width, height), "Failed to set window size: {}", SDL_GetError());
  }
-@@ -524,6 +818,26 @@ void set_frame_buffer_scale(float scale) {
+@@ -524,6 +822,26 @@ void set_frame_buffer_scale(float scale) {
    request_frame_buffer_resize();
  }
  

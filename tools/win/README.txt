@@ -48,9 +48,20 @@ The xwin route produces a Windows binary from this Mac:
   export XWIN_DIR=/opt/xwin
   tools/win/build-win-cross.sh
 
-That builds SDL for the MSVC ABI, then the game with Dawn from source (its
-Direct3D 12 backend needs the Windows SDK headers, which is what xwin
-provides; mingw's headers stop at DXProgrammableCapture.h). It does not give
-you a way to run it on the Mac: Wine 10 launches the upstream Windows build
-but Dawn finds no Direct3D 12 adapter there and falls back to the null
-backend, which aborts on its first staging buffer. Running it needs Windows.
+That builds the game with Dawn from source: its Direct3D 12 backend needs the
+Windows SDK headers, which is what xwin provides (mingw's headers stop at
+DXProgrammableCapture.h). SDL is Aurora's pinned prebuilt package, so the game
+links SDL3.dll 3.4.10, as the release does.
+
+Then gather the folder and zip it, still on the Mac:
+
+  tools/win/stage-win-cross.sh
+  tools/win/make-win-package.sh build-win-cross/win-stage
+
+The stage adds Microsoft's dxcompiler.dll and dxil.dll (fetched, pinned by
+SHA-256), which Dawn uses at runtime to compile the Direct3D 12 shaders and
+which Windows does not carry. It does not give you a way to run the game on
+the Mac: Wine 10 loads the exe, opens a window and reaches the graphics device,
+but Dawn finds no Direct3D 12 adapter there, falls back to the null backend
+and aborts on its first staging buffer ("Out of memory", DeviceNull.cpp:315),
+writing saves/reports/crash-*.txt. Running it needs Windows.

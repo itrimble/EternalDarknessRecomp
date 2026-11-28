@@ -27,7 +27,7 @@
 #include <RmlUi_Platform_SDL.h>
 #include <SDL3/SDL_loadso.h>
 #include <SDL3/SDL_filesystem.h>
-#if !defined(__APPLE__)
+#if defined(__linux__)
 #include <vulkan/vulkan.h>
 #endif
 #include <SDL3/SDL_keyboard.h>
@@ -663,13 +663,17 @@ std::string pack_place() {
 
 // The GPU's largest 2D texture. Modes bigger than this cannot be drawn.
 // Linux asks Vulkan. Apple Silicon draws 16384² and this build has no Vulkan
-// SDK. 8192 if a Vulkan driver cannot be asked.
+// SDK. Windows has one through D3D12 but nothing asks it yet, so it takes the
+// same 8192 fallback that a Vulkan-less Linux does.
 int gpu_max_image_2d() {
     static int cached = -1;
     if (cached >= 0)
         return cached;
 #if defined(__APPLE__)
     cached = 16384;
+    return cached;
+#elif !defined(__linux__)
+    cached = 8192;
     return cached;
 #else
     cached = 8192;
