@@ -11,6 +11,13 @@
 # DirectXShaderCompiler release and are fetched here when missing. Set DXC_DIR
 # to a bin/x64 folder of your own instead.
 #
+# Dawn also opens d3dcompiler_47.dll when it sets the D3D12 backend up. On a
+# good Windows install that file is in System32, but Dawn searches beside the
+# executable, so the package carries Microsoft's x64 copy as well. Put it in
+# $BUILD/d3dcompiler/ (or point D3DCOMPILER_DIR at the folder): the Windows SDK
+# Redist\D3D\x64 copy, or the one `winetricks d3dcompiler_47` leaves in a
+# prefix's system32.
+#
 #   tools/win/stage-win-cross.sh
 #   tools/win/make-win-package.sh build-win-cross/win-stage
 set -eu
@@ -24,6 +31,7 @@ DXC_VERSION=v1.9.2609
 DXC_ZIP=dxc_2026_09_29.zip
 DXC_URL="https://github.com/microsoft/DirectXShaderCompiler/releases/download/$DXC_VERSION/$DXC_ZIP"
 DXC_SHA=ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1
+D3DCOMPILER_DIR=${D3DCOMPILER_DIR:-$BUILD/d3dcompiler}
 
 [ -f "$GAME/EternalDarkness.exe" ] ||
     { echo "stage-win-cross.sh: no $GAME/EternalDarkness.exe; run tools/win/build-win-cross.sh" >&2; exit 1; }
@@ -45,6 +53,14 @@ if [ ! -f "$DXC_DIR/dxcompiler.dll" ]; then
 fi
 [ -f "$DXC_DIR/dxil.dll" ] ||
     { echo "stage-win-cross.sh: no $DXC_DIR/dxil.dll" >&2; exit 1; }
+[ -f "$D3DCOMPILER_DIR/d3dcompiler_47.dll" ] || {
+    echo "stage-win-cross.sh: no $D3DCOMPILER_DIR/d3dcompiler_47.dll" >&2
+    echo "  copy Microsoft's x64 d3dcompiler_47.dll there (Windows SDK" >&2
+    echo "  Redist/D3D/x64, or winetricks d3dcompiler_47 and take the prefix's" >&2
+    echo "  system32 copy) or set D3DCOMPILER_DIR" >&2
+    exit 1
+}
+D3DCOMPILER_SHA=$(shasum -a 256 "$D3DCOMPILER_DIR/d3dcompiler_47.dll" | cut -d' ' -f1)
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/lic" "$STAGE/sdl-licenses/SDL3"
@@ -52,6 +68,8 @@ cp "$GAME/EternalDarkness.exe" "$STAGE/bin/"
 cp "$GAME/_deps/dawn-build/webgpu_dawn.dll" "$STAGE/bin/"
 cp "$GAME/_deps/sdl3_prebuilt-src/lib/x64/SDL3.dll" "$STAGE/bin/"
 cp "$DXC_DIR/dxcompiler.dll" "$DXC_DIR/dxil.dll" "$STAGE/bin/"
+cp "$D3DCOMPILER_DIR/d3dcompiler_47.dll" "$STAGE/bin/"
+printf '%s\n' "$D3DCOMPILER_SHA" > "$STAGE/build-d3dcompiler-sha"
 
 # Each fetched library's licence text, as make-win-package.sh expects: one
 # folder per _deps entry, and FreeType's FTL beside its LICENSE.TXT.

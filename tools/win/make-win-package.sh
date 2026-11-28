@@ -56,6 +56,9 @@ are Microsoft's Visual C++ runtime (x64, from Visual Studio's redistributable
 files), shipped beside the game as Microsoft's licence terms for that
 redistributable code allow. dxcompiler.dll and dxil.dll are Microsoft's
 DirectX Shader Compiler (see the DirectXShaderCompiler-*.txt files).
+d3dcompiler_47.dll is Microsoft's Direct3D shader compiler from the Windows SDK
+redistributable (x64), shipped under the same terms; its SHA-256 is in
+win-stage/build-d3dcompiler-sha.
 EOF
 
 found=$(find "$P" \( -iname '*.dol' -o -iname '*.iso' -o -iname '*.gcm' -o -iname '*.ciso' \

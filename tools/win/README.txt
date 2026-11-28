@@ -58,10 +58,20 @@ Then gather the folder and zip it, still on the Mac:
   tools/win/stage-win-cross.sh
   tools/win/make-win-package.sh build-win-cross/win-stage
 
-The stage adds Microsoft's dxcompiler.dll and dxil.dll (fetched, pinned by
-SHA-256), which Dawn uses at runtime to compile the Direct3D 12 shaders and
-which Windows does not carry. It does not give you a way to run the game on
-the Mac: Wine 10 loads the exe, opens a window and reaches the graphics device,
-but Dawn finds no Direct3D 12 adapter there, falls back to the null backend
-and aborts on its first staging buffer ("Out of memory", DeviceNull.cpp:315),
-writing saves/reports/crash-*.txt. Running it needs Windows.
+The stage adds Microsoft's dxcompiler.dll, dxil.dll and d3dcompiler_47.dll.
+Dawn compiles the Direct3D 12 shaders with the first two at runtime and opens
+the third when it sets the backend up. Windows does not carry any of them where
+Dawn looks: d3dcompiler_47.dll lives in System32, while Dawn searches beside the
+executable, so all three ship. The first two come from a pinned
+DirectXShaderCompiler release; put Microsoft's x64 d3dcompiler_47.dll in
+build-win-cross/d3dcompiler/ (Windows SDK Redist\D3D\x64, or the system32 copy
+after `winetricks d3dcompiler_47`), and the stage writes its SHA-256 to
+win-stage/build-d3dcompiler-sha.
+
+On the Mac, Wine alone is not enough: it opens a window, Dawn finds no Direct3D
+12 adapter, falls back to the null backend and aborts on its first staging
+buffer. CrossOver 25.1 with Apple's D3DMetal does run it. Set
+CX_GRAPHICS_BACKEND=d3dmetal in the bottle, put its GPTK d3d12.dll and dxgi.dll
+ahead on WINEDLLPATH, and build Dawn with tools/win/patch-dawn-d3d11on12.sh
+applied; the game then draws at 38 to 60 a second. The executable needs no
+change for that.
