@@ -39,7 +39,9 @@ if [ ! -f "$DXC_DIR/dxcompiler.dll" ]; then
     [ "$got" = "$DXC_SHA" ] ||
         { echo "stage-win-cross.sh: $DXC_ZIP is $got, not $DXC_SHA" >&2; exit 1; }
     rm -rf "$BUILD/dxc"
-    unzip -q "$BUILD/$DXC_ZIP" -d "$BUILD/dxc"
+    # unzip exits 1 over the archive's backslash path separators even though it
+    # unpacks everything; the check below is what decides.
+    unzip -q "$BUILD/$DXC_ZIP" -d "$BUILD/dxc" || true
 fi
 [ -f "$DXC_DIR/dxil.dll" ] ||
     { echo "stage-win-cross.sh: no $DXC_DIR/dxil.dll" >&2; exit 1; }
