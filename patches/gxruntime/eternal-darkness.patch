@@ -4878,12 +4878,13 @@ index ac49d5c..cc85f1a 100644
 +
  } // namespace aurora::webgpu::utils
 diff --git a/graphics/aurora/lib/dawn/MetalBinding.mm b/graphics/aurora/lib/dawn/MetalBinding.mm
-index 421bd9e..87b4923 100644
+index 421bd9e..1278ade 100644
 --- a/graphics/aurora/lib/dawn/MetalBinding.mm
 +++ b/graphics/aurora/lib/dawn/MetalBinding.mm
-@@ -1,13 +1,228 @@
+@@ -1,13 +1,229 @@
  #include "BackendBinding.hpp"
  
++#import <AppKit/AppKit.h>
  #import <Foundation/Foundation.h>
 +#import <QuartzCore/CAMetalLayer.h>
 +#import <QuartzCore/CADisplayLink.h>

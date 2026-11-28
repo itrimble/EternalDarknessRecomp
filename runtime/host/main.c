@@ -22,6 +22,10 @@
 #include "gxruntime/platform.h"
 #include "gxruntime/savestate.h"
 #include "host/audio.h"
+
+#if defined(__APPLE__) && !TARGET_OS_TV
+#include <pthread/qos.h>
+#endif
 #include "host/dtk.h"
 #include "host/pad_sound.h"
 #include "game_data.h"
@@ -690,6 +694,11 @@ int main(int argc, char** argv) {
     // flushed.
     setvbuf(stderr, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
+#if defined(__APPLE__) && !TARGET_OS_TV
+    // Ask macOS for a user-interactive quality of service. A busy machine
+    // otherwise preempts the guest thread mid-frame and a 60 Hz game shows 58.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 #if TARGET_OS_TV
     tvos_setup();
 #ifdef ED_PROFILE_QUICKLOAD
