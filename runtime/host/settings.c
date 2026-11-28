@@ -40,6 +40,7 @@ Settings g_settings = {
     .window_w = 960,
     .window_h = 600,
     .fps_counter = false,
+    .upscaler = true,
     .system_illusions = 0,  // the game's own effects; modern is opt-in
     .illusion_style = 0,
     .music_volume = 100,
@@ -153,6 +154,8 @@ void settings_load(void) {
             g_settings.window_h = clamp_int(n, 240, 8192);
         else if (strcmp(key, "fullscreen") == 0 && !saw_window_mode)
             g_settings.window_mode = n != 0 ? 2 : 0;
+        else if (strcmp(key, "upscaler") == 0)
+            g_settings.upscaler = n != 0;
         else if (strcmp(key, "fps_counter") == 0)
             g_settings.fps_counter = n != 0;
         else if (strcmp(key, "system_illusions") == 0)
@@ -236,6 +239,7 @@ void settings_save(void) {
     fprintf(f, "window_h = %d\n", g_settings.window_h);
     // Older builds read this. Fullscreen is mode 2; windowed and borderless are off.
     fprintf(f, "fullscreen = %d\n", g_settings.window_mode == 2 ? 1 : 0);
+    fprintf(f, "upscaler = %d\n", g_settings.upscaler ? 1 : 0);
     fprintf(f, "fps_counter = %d\n", g_settings.fps_counter ? 1 : 0);
     fprintf(f, "system_illusions = %d\n", g_settings.system_illusions);
     fprintf(f, "illusion_style = %d\n", g_settings.illusion_style);
@@ -281,6 +285,7 @@ void settings_apply(void) {
         }
     }
     dol_aurora_set_render_height(g_settings.render_height);
+    dol_aurora_set_upscaler(g_settings.upscaler ? 1 : 0);
     static const char* const kModes[] = {"windowed", "borderless", "fullscreen"};
     const int mode = g_settings.window_mode >= 0 && g_settings.window_mode <= 2 ? g_settings.window_mode : 0;
     const bool screen_varies = dol_aurora_variable_refresh();

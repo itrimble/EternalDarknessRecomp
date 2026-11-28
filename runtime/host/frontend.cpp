@@ -861,6 +861,21 @@ void build_options() {
     };
     g_rows.push_back(scale);
 
+#ifndef __PROSPERO__
+    Row upscaler{"Upscaler", g_settings.upscaler ? "FSR 1" : "Off"};
+    upscaler.note = g_settings.upscaler
+                        ? "A picture smaller than the window is enlarged with AMD's FSR 1 (edges "
+                          "rebuilt, then sharpened). Off: the plain blit."
+                        : "Off: the picture is enlarged with one bilinear sample. FSR 1 rebuilds "
+                          "edges instead. Applies at once.";
+    upscaler.change = [](int dir) {
+        g_settings.upscaler = !g_settings.upscaler;
+        dol_aurora_set_upscaler(g_settings.upscaler ? 1 : 0);
+        std::fprintf(stderr, "[upscaler] %s\n", g_settings.upscaler ? "FSR 1" : "off");
+    };
+    g_rows.push_back(upscaler);
+#endif
+
     int choices[8];
     const int count = dol_aurora_frame_rate_choices(choices, 8);
     const int screen_hz = dol_aurora_screen_refresh();

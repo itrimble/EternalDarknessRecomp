@@ -1,5 +1,5 @@
 diff --git a/backends/aurora/aurora_backend.cpp b/backends/aurora/aurora_backend.cpp
-index d94f811..b4ae013 100644
+index d94f811..34f8466 100644
 --- a/backends/aurora/aurora_backend.cpp
 +++ b/backends/aurora/aurora_backend.cpp
 @@ -19,9 +19,25 @@
@@ -2326,7 +2326,7 @@ index d94f811..b4ae013 100644
                       g_trace_last_frame);
      }
      // 63/Mfin default flip: gxcore is the renderer. Opt out only with
-@@ -1039,85 +2909,427 @@ bool dol_aurora_initialize(int argc, char** argv,
+@@ -1039,85 +2909,431 @@ bool dol_aurora_initialize(int argc, char** argv,
      g_audio_low_log_push = 0;
      g_audio_sample_rate = 32000;
  
@@ -2652,6 +2652,10 @@ index d94f811..b4ae013 100644
 +    return g_display_aspect;
 +}
 +
++void dol_aurora_set_upscaler(int on) {
++    aurora::webgpu::set_fsr_enabled(on != 0);
++}
++
 +void dol_aurora_set_render_height(int lines) {
 +    aurora::window::set_frame_buffer_scale(0.f);
 +    aurora::window::set_frame_buffer_height(lines > 0 ? lines : 0);
@@ -2821,7 +2825,7 @@ index d94f811..b4ae013 100644
          aurora::gfx::efb_readback::set_continuous(true);
          aurora_request_framebuffer_readback();
      }
-@@ -1169,8 +3381,11 @@ void aurora_backend_present(void) {
+@@ -1169,8 +3385,11 @@ void aurora_backend_present(void) {
      // gxcore accumulates the frame's draws as their spans complete; the final
      // pending draw is only planned at the frame boundary. Submit it into the
      // still-open Aurora frame before end_frame flushes the command list.
@@ -2834,7 +2838,7 @@ index d94f811..b4ae013 100644
      // TEMP DIAG: per-frame gxcore gap-counter deltas so a live
      // goal celebration reveals which skip reason dominates (missing_vcd /
      // "projection never captured" vertex_decode_failures / cull_all_draws vs.
-@@ -1197,12 +3412,21 @@ void aurora_backend_present(void) {
+@@ -1197,12 +3416,21 @@ void aurora_backend_present(void) {
      }
  #endif
      if (g_frame_open) {
@@ -2858,7 +2862,7 @@ index d94f811..b4ae013 100644
          const std::uint8_t* rgba = nullptr;
          std::uint32_t w = 0;
          std::uint32_t h = 0;
-@@ -1212,6 +3436,131 @@ void aurora_backend_present(void) {
+@@ -1212,6 +3440,131 @@ void aurora_backend_present(void) {
          }
      }
      ++g_present_count;
@@ -2990,7 +2994,7 @@ index d94f811..b4ae013 100644
      if (g_frame_pacing_log &&
          (g_present_count <= 10 || (g_present_count % 60) == 0)) {
          const AuroraStats* stats = aurora_get_stats();
-@@ -1432,6 +3781,7 @@ void aurora_backend_present(void) {
+@@ -1432,6 +3785,7 @@ void aurora_backend_present(void) {
      const unsigned long long present_fifo = g_fifo_bytes;
      g_fifo_bytes = 0;
      poll_events();
@@ -2998,7 +3002,7 @@ index d94f811..b4ae013 100644
      if (!g_should_quit) {
          g_frame_open = aurora_begin_frame();
  #if GXRUNTIME_HAS_AURORA_RECOMP
-@@ -1447,6 +3797,13 @@ void aurora_backend_present(void) {
+@@ -1447,6 +3801,13 @@ void aurora_backend_present(void) {
      if (g_graphics_log && present_fifo > 50000ull)
          std::fprintf(stderr, "[gfx] LARGE present=%llu fifo_this_interval=%llu\n",
                       g_present_count, present_fifo);
@@ -3012,7 +3016,7 @@ index d94f811..b4ae013 100644
  }
  
  void aurora_backend_mark_gx_begin(void) {
-@@ -1482,7 +3839,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
+@@ -1482,7 +3843,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
          return;
      g_fifo_bytes += size;
  #if GXRUNTIME_HAS_AURORA_RECOMP
@@ -3027,7 +3031,7 @@ index d94f811..b4ae013 100644
      // Record AFTER the shadow write so MEM_UPDATEs its resolves emitted
      // precede this GX_WRITE in the trace (replay reads them first), and
      // BEFORE the live-Aurora forwarding below so the pristine value is
-@@ -1673,6 +4036,7 @@ void aurora_backend_set_guest_address_resolver(
+@@ -1673,6 +4040,7 @@ void aurora_backend_set_guest_address_resolver(
              &frontend_resolver, frontend_guest_address_resolver_bridge,
              nullptr);
          g_shadow_frontend.reset(&frontend_resolver);
@@ -3035,7 +3039,7 @@ index d94f811..b4ae013 100644
          g_shadow_frontend.set_packet_drain_enabled(g_shadow_frontend_enabled);
          g_shadow_packet_sink.reset();
          // Resolve packet guest addresses to host bytes through the frontend's
-@@ -1737,6 +4101,7 @@ void aurora_backend_set_xfb_black(bool black) {
+@@ -1737,6 +4105,7 @@ void aurora_backend_set_xfb_black(bool black) {
  }
  
  bool aurora_backend_pad_init(void) {
@@ -3043,7 +3047,7 @@ index d94f811..b4ae013 100644
      if (PADInit() == FALSE)
          return false;
  
-@@ -1780,6 +4145,7 @@ bool aurora_backend_pad_init(void) {
+@@ -1780,6 +4149,7 @@ bool aurora_backend_pad_init(void) {
  }
  
  u32 aurora_backend_pad_read(DolPadState state[4]) {
@@ -3051,7 +3055,7 @@ index d94f811..b4ae013 100644
      PADStatus status[4]{};
      const u32 motor_mask = PADRead(status);
      for (u32 i = 0; i < 4; i++) {
-@@ -1796,22 +4162,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
+@@ -1796,22 +4166,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
              .error = status[i].err,
          };
      }
@@ -3093,7 +3097,7 @@ index d94f811..b4ae013 100644
      PADSetSpec(spec);
  }
  
-@@ -1841,13 +4226,16 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1841,13 +4230,16 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
          return;
      const int bytes_per_second =
          static_cast<int>(g_audio_sample_rate) * 2 * static_cast<int>(sizeof(s16));
@@ -3112,7 +3116,7 @@ index d94f811..b4ae013 100644
      while (queued > max_queued_bytes && waited_ms < 20u) {
          g_audio_throttle_count++;
          if (g_audio_queue_log &&
-@@ -1860,11 +4248,51 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1860,11 +4252,51 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                           max_queued_bytes);
          SDL_Delay(1);
          waited_ms++;
@@ -3164,7 +3168,7 @@ index d94f811..b4ae013 100644
      if (g_audio_queue_log &&
          (g_audio_push_count <= 16 || (g_audio_push_count % 4000) == 0 ||
           (low_queue && g_audio_push_count - g_audio_low_log_push >= 4000))) {
-@@ -1876,6 +4304,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1876,6 +4308,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                       g_audio_push_count, queued, queued + bytes,
                       g_audio_playing ? 1u : 0u, g_audio_throttle_count);
      }
@@ -3186,7 +3190,7 @@ index d94f811..b4ae013 100644
      if (!SDL_PutAudioStreamData(g_audio_stream, samples, bytes))
          std::fprintf(stderr, "[audio] failed to queue samples: %s\n", SDL_GetError());
      else if (!g_audio_playing && queued + bytes >= prebuffer_bytes) {
-@@ -1886,10 +4329,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1886,10 +4333,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
      }
  }
  
@@ -3642,7 +3646,7 @@ index d94f811..b4ae013 100644
      const DolPlatformOps ops = {
          .should_quit = aurora_backend_should_quit,
          .present = aurora_backend_present,
-@@ -1918,6 +4806,7 @@ void install_platform_ops() {
+@@ -1918,6 +4810,7 @@ void install_platform_ops() {
          .audio_set_sample_rate = aurora_backend_audio_set_sample_rate,
          .audio_push = aurora_backend_audio_push,
      };
@@ -9179,10 +9183,10 @@ index 50dbb71..50019cf 100644
    }
 diff --git a/graphics/aurora/lib/webgpu/fsr1_shaders.hpp b/graphics/aurora/lib/webgpu/fsr1_shaders.hpp
 new file mode 100644
-index 0000000..fd71e83
+index 0000000..3d12743
 --- /dev/null
 +++ b/graphics/aurora/lib/webgpu/fsr1_shaders.hpp
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,314 @@
 +#pragma once
 +
 +#include <string_view>
@@ -9302,7 +9306,7 @@ index 0000000..fd71e83
 +
 +@fragment
 +fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-+    let pp = input.uv * u.in_size;
++    let pp = input.uv * u.in_size - vec2<f32>(0.5, 0.5);
 +    let base = vec2<i32>(floor(pp));
 +    let fr = pp - floor(pp);
 +
@@ -9322,6 +9326,17 @@ index 0000000..fd71e83
 +    let l = texel(base + vec2<i32>(2, 1));
 +    let n = texel(base + vec2<i32>(0, 2));
 +    let o = texel(base + vec2<i32>(1, 2));
++
++    // Where the four nearest texels differ by less than a 1024th, the clamped
++    // result can only be within that of their bilinear mix: draw that and skip
++    // the other eight taps and the edge analysis. Most of a picture is this.
++    let lower4 = min(min(f, g), min(j, k));
++    let upper4 = max(max(f, g), max(j, k));
++    let flatness = upper4 - lower4;
++    if (max(flatness.r, max(flatness.g, flatness.b)) < 0.0009765625) {
++        let mixf = mix(mix(f, g, fr.x), mix(j, k, fr.x), fr.y);
++        return vec4<f32>(from_perceptual(mixf), 1.0);
++    }
 +
 +    let bL = b.b * 0.5 + (b.r * 0.5 + b.g);
 +    let cL = c.b * 0.5 + (c.r * 0.5 + c.g);
@@ -9471,30 +9486,26 @@ index 0000000..fd71e83
 +    let fL = f.b * 0.5 + (f.r * 0.5 + f.g);
 +    let hL = h.b * 0.5 + (h.r * 0.5 + h.g);
 +
-+    let mnL = min(min(min(bL, dL), min(fL, hL)), eL);
-+    let mxL = max(max(max(bL, dL), max(fL, hL)), eL);
-+    let nzIn = 0.25 * bL + 0.25 * dL + 0.25 * fL + 0.25 * hL - eL;
-+    let nz = clamp(abs(nzIn) / max(mxL - mnL, 1.0e-8), 0.0, 1.0);
-+    let nz1 = -0.5 * nz + 1.0;
-+
 +    let mn4 = min(min(b, d), min(f, h));
 +    let mx4 = max(max(b, d), max(f, h));
 +    let hitMin = safe_div(min(mn4, e), 4.0 * max(mx4, vec3<f32>(1.0e-8)));
 +    let hitMax = safe_div(1.0 - max(mx4, e), 4.0 * mn4 - 4.0);
-+    let lobe = max(-hitMin, hitMax) * nz1;
++    // AMD's clamp: the lobe may not go past -0.1875 and never sharpens past 0,
++    // then the strength scales it back.
++    let lobes = max(-hitMin, hitMax);
++    let lobe = max(-0.1875, min(max(lobes.r, max(lobes.g, lobes.b)), 0.0)) * clamp(u.sharpness, 0.0, 1.0);
 +
-+    let rcpL = 1.0 / max(4.0 * lobe + 1.0, vec3<f32>(1.0e-6));
-+    let pix = (lobe * (b + d + h + f) + e) * rcpL;
++    let pix = (e + lobe * (b + d + h + f)) / (1.0 + 4.0 * lobe);
 +    return vec4<f32>(from_perceptual(pix), 1.0);
 +}
 +)";
 +
 +}  // namespace aurora::webgpu
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..57ff71e 100644
+index 7aff76e..3bc2222 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
-@@ -1,21 +1,35 @@
+@@ -1,21 +1,36 @@
 +#include <cstdlib>
  #include "gpu.hpp"
  
@@ -9504,6 +9515,7 @@ index 7aff76e..57ff71e 100644
  #include <cmath>
  #include <cstdint>
 +#include <cstdio>
++#include <cctype>
 +#include <cstring>
  #include <string>
  #include <string_view>
@@ -9530,7 +9542,7 @@ index 7aff76e..57ff71e 100644
  #include "../internal.hpp"
  #include "../window.hpp"
  #include "gpu_prof.hpp"
-@@ -24,6 +38,9 @@
+@@ -24,6 +39,9 @@
  #include "../dawn/BackendBinding.hpp"
  #include "../dawn/TracyPlatform.hpp"
  #include <dawn/native/DawnNative.h>
@@ -9540,7 +9552,7 @@ index 7aff76e..57ff71e 100644
  #endif
  
  namespace aurora::gx {
-@@ -46,20 +63,57 @@ TextureWithSampler g_frameBufferResolved;
+@@ -46,20 +64,57 @@ TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  
  // EFB -> XFB copy pipeline
@@ -9599,7 +9611,7 @@ index 7aff76e..57ff71e 100644
  bool g_hasCoreFeatures = false;
  bool g_bcTexturesSupported = false;
  bool g_astcTexturesSupported = false;
-@@ -197,6 +251,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
+@@ -197,6 +252,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
      return false;
    };
    if (vsync) {
@@ -9611,7 +9623,7 @@ index 7aff76e..57ff71e 100644
      if (supports(wgpu::PresentMode::FifoRelaxed)) {
        return wgpu::PresentMode::FifoRelaxed;
      }
-@@ -530,6 +589,197 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+@@ -530,6 +590,215 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
    };
    g_CopyPremultipliedAlphaPipeline =
        make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
@@ -9713,16 +9725,34 @@ index 7aff76e..57ff71e 100644
 +  g_pictureGainWrote = false;
 +}
 +
++static bool env_is_off(const char* value) {
++  const auto same = [](const char* a, const char* b) {
++    for (; *a != '\0' && *b != '\0'; a++, b++) {
++      if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b))) {
++        return false;
++      }
++    }
++    return *a == *b;
++  };
++  return same(value, "0") || same(value, "off") || same(value, "false");
++}
++
++static bool g_fsr_enabled = [] {
++  // On by default; ED_FSR=0 turns it off for a session (the unit tests do).
++  const char* env = std::getenv("ED_FSR");
++  return env == nullptr || env[0] == '\0' || !env_is_off(env);
++}();
++
++void set_fsr_enabled(bool enabled) noexcept {
++  g_fsr_enabled = enabled;
++}
++
++bool fsr_enabled() noexcept {
++  return g_fsr_enabled;
++}
++
 +static bool fsr_wanted() {
-+  static const bool wanted = [] {
-+    // Opt-in while the EASU port is being checked against the reference: on
-+    // the intro frames it still shows speckle that the plain blit does not.
-+    const char* env = std::getenv("ED_FSR");
-+    if (env == nullptr || env[0] == '\0')
-+      return false;
-+    return !(env[0] == '0' || strcasecmp(env, "off") == 0 || strcasecmp(env, "false") == 0);
-+  }();
-+  return wanted;
++  return g_fsr_enabled;
 +}
 +
 +// The shader receives linear values from an sRGB surface (the hardware
@@ -9809,7 +9839,7 @@ index 7aff76e..57ff71e 100644
  }
  
  void create_resample_pipeline() {
-@@ -614,6 +864,21 @@ void create_resample_pipeline() {
+@@ -614,6 +883,21 @@ void create_resample_pipeline() {
        .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
    };
    g_ResampleUniformBuffer = g_device.CreateBuffer(&uniformBufferDescriptor);
@@ -9831,7 +9861,7 @@ index 7aff76e..57ff71e 100644
  }
  
  wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
-@@ -635,6 +900,136 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
+@@ -635,6 +919,136 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
    return g_device.CreateBindGroup(&bindGroupDescriptor);
  }
  
@@ -9921,7 +9951,7 @@ index 7aff76e..57ff71e 100644
 +      .out_w = static_cast<float>(width),
 +      .out_h = static_cast<float>(height),
 +      .encode = linear ? 1u : 0u,
-+      .sharpness = 0.2f,
++      .sharpness = 0.8f,
 +  };
 +  g_queue.WriteBuffer(g_RcasUniformBuffer, 0, &rcasUniform, sizeof(rcasUniform));
 +  {
@@ -9968,7 +9998,7 @@ index 7aff76e..57ff71e 100644
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport) {
    const auto& source = present_source();
    const uint32_t width = viewport_extent(viewport.width);
-@@ -644,11 +1039,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
+@@ -644,11 +1058,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
      g_resampledFrameBuffer = create_render_texture(width, height, false);
    }
  
@@ -10003,7 +10033,7 @@ index 7aff76e..57ff71e 100644
    ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
    g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
  
-@@ -764,6 +1181,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -764,6 +1200,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
      dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;
      dawnInstanceDescriptor.backendValidationLevel = dawn::native::BackendValidationLevel::Disabled;
      dawnInstanceDescriptor.SetLoggingCallback(wgpu_log);
@@ -10033,7 +10063,7 @@ index 7aff76e..57ff71e 100644
  #ifdef TRACY_ENABLE
      dawnInstanceDescriptor.platform = tracy_dawn_platform();
  #endif
-@@ -916,6 +1356,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -916,6 +1375,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
          }
          requiredFeatures.push_back(feature);
        }
@@ -10046,7 +10076,7 @@ index 7aff76e..57ff71e 100644
        if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
          // Dawn devices are not thread-safe by default, and Aurora touches the
          // device from the app thread (plane_capture / efb_readback buffer
-@@ -932,6 +1378,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -932,6 +1397,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        if (feature == wgpu::FeatureName::TimestampQuery) {
          requiredFeatures.push_back(feature);
        }
@@ -10058,7 +10088,7 @@ index 7aff76e..57ff71e 100644
  #endif
      }
      // Stash for GraphicsConfig fill after device create (device request below).
-@@ -1043,6 +1494,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1043,6 +1513,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    auto presentMode = best_present_mode(g_config.vsync);
    Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
             magic_enum::enum_name(presentMode));
@@ -10069,7 +10099,7 @@ index 7aff76e..57ff71e 100644
    const auto size = window::get_window_size();
    // Prefer device.HasFeature after successful request (adapter advertised + device accepted).
    const bool dualSrc =
-@@ -1051,7 +1506,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1051,7 +1525,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        .surfaceConfiguration =
            wgpu::SurfaceConfiguration{
                .format = surfaceFormat,
@@ -10082,7 +10112,7 @@ index 7aff76e..57ff71e 100644
                .width = size.native_fb_width,
                .height = size.native_fb_height,
                .presentMode = presentMode,
-@@ -1073,6 +1532,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1073,6 +1551,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    return true;
  }
  
@@ -10114,7 +10144,7 @@ index 7aff76e..57ff71e 100644
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
-@@ -1081,8 +1565,18 @@ void shutdown() {
+@@ -1081,8 +1584,18 @@ void shutdown() {
    g_CopyPipeline = {};
    g_CopyPremultipliedAlphaPipeline = {};
    g_CopyBindGroup = {};
@@ -10133,7 +10163,7 @@ index 7aff76e..57ff71e 100644
    g_ResampleUniformBuffer = {};
    g_resampledFrameBuffer = {};
    g_frameBuffer = {};
-@@ -1123,9 +1617,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1123,9 +1636,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
    surfaceConfiguration.device = g_device;
@@ -10153,7 +10183,7 @@ index 7aff76e..57ff71e 100644
    }
    g_frameBuffer = create_render_texture(width, height, true);
    g_frameBufferResolved = create_render_texture(width, height, false);
-@@ -1133,6 +1637,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1133,6 +1656,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_CopyBindGroup = create_copy_bind_group(present_source());
  }
  
@@ -10242,7 +10272,7 @@ index 7aff76e..57ff71e 100644
    gfx::gpu_synchronize();
    if (!g_instance || !g_device) {
 diff --git a/graphics/aurora/lib/webgpu/gpu.hpp b/graphics/aurora/lib/webgpu/gpu.hpp
-index cd65d98..e8059f3 100644
+index cd65d98..fdc204a 100644
 --- a/graphics/aurora/lib/webgpu/gpu.hpp
 +++ b/graphics/aurora/lib/webgpu/gpu.hpp
 @@ -60,6 +60,26 @@ extern bool g_bcTexturesSupported;
@@ -10272,7 +10302,7 @@ index cd65d98..e8059f3 100644
  bool initialize(AuroraBackend backend, bool allowCpu);
  void shutdown();
  void release_surface() noexcept;
-@@ -73,6 +93,13 @@ AuroraSampler get_resampler() noexcept;
+@@ -73,6 +93,15 @@ AuroraSampler get_resampler() noexcept;
  Viewport calculate_present_viewport(uint32_t surface_width, uint32_t surface_height, uint32_t content_width,
                                      uint32_t content_height) noexcept;
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport);
@@ -10280,13 +10310,15 @@ index cd65d98..e8059f3 100644
 +// than the viewport: EASU enlarges into an intermediate, RCAS sharpens into
 +// the returned texture at the viewport's size. False when FSR is off, the
 +// picture is not being enlarged, or the pipelines are not ready.
++void set_fsr_enabled(bool enabled) noexcept;
++bool fsr_enabled() noexcept;
 +bool fsr_upscaling(const TextureWithSampler& source, const Viewport& viewport) noexcept;
 +const TextureWithSampler& fsr_upscale(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
 +                                      const Viewport& viewport);
  void draw_clear(const wgpu::RenderPassEncoder& pass, bool clearColor, bool clearAlpha, bool clearDepth,
                  const Vec4<float>& clearColorValue, float clearDepthValue);
  
-@@ -81,4 +108,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
+@@ -81,4 +110,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
  void cache_prune();
  void cache_shutdown();
  
@@ -15342,7 +15374,7 @@ index 9c2f7bb..6dd6411 100644
 +
  #endif
 diff --git a/include/gxruntime/aurora_backend.h b/include/gxruntime/aurora_backend.h
-index 6ef4cf4..244277a 100644
+index 6ef4cf4..c4ad1db 100644
 --- a/include/gxruntime/aurora_backend.h
 +++ b/include/gxruntime/aurora_backend.h
 @@ -5,6 +5,7 @@
@@ -15390,7 +15422,7 @@ index 6ef4cf4..244277a 100644
  
  // C2: walk nonzero gxcore GapCounters into the process-global gap_report.
  // Call once before gap_report_write_json on the live Strikers path so
-@@ -40,6 +59,206 @@ void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user);
+@@ -40,6 +59,210 @@ void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user);
  // from shutdown (second call only bumps if counters grew).
  void dol_aurora_flush_gap_report(void);
  
@@ -15535,6 +15567,10 @@ index 6ef4cf4..244277a 100644
 +// (720, 1080, 1440, 2160), as wide as the display aspect. Taller than the
 +// window is drawn and scaled to fit. Width and height stay within 16384.
 +void dol_aurora_set_render_height(int lines);
++// FSR 1 (EASU + RCAS) for a picture smaller than the window, on backends that
++// do not bring their own upscaler (Windows D3D12, Linux Vulkan). Metal uses
++// MetalFX instead. On by default; ED_FSR=0 turns it off for a session.
++void dol_aurora_set_upscaler(int on);
 +void dol_aurora_set_fullscreen(bool fullscreen);
 +// 0 windowed, 1 borderless, 2 fullscreen. logical_w/h is the remembered
 +// windowed size in points. No change when the window is already in that mode.
