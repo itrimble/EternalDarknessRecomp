@@ -9166,10 +9166,10 @@ index 50dbb71..50019cf 100644
      return;
    }
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..db67aa8 100644
+index 7aff76e..d9a3afc 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
-@@ -1,9 +1,13 @@
+@@ -1,17 +1,29 @@
 +#include <cstdlib>
  #include "gpu.hpp"
  
@@ -9183,7 +9183,15 @@ index 7aff76e..db67aa8 100644
  #include <string>
  #include <string_view>
  #include <utility>
-@@ -12,6 +16,7 @@
+ #include <vector>
+ 
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#endif
++
  #include <aurora/aurora.h>
  #include <aurora/gfx.h>
  #include <magic_enum.hpp>
@@ -9191,7 +9199,7 @@ index 7aff76e..db67aa8 100644
  #include <webgpu/webgpu_cpp.h>
  
  #include "../gfx/common.hpp"
-@@ -24,6 +29,9 @@
+@@ -24,6 +36,9 @@
  #include "../dawn/BackendBinding.hpp"
  #include "../dawn/TracyPlatform.hpp"
  #include <dawn/native/DawnNative.h>
@@ -9201,7 +9209,7 @@ index 7aff76e..db67aa8 100644
  #endif
  
  namespace aurora::gx {
-@@ -46,10 +54,24 @@ TextureWithSampler g_frameBufferResolved;
+@@ -46,10 +61,24 @@ TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  
  // EFB -> XFB copy pipeline
@@ -9227,7 +9235,7 @@ index 7aff76e..db67aa8 100644
  static AuroraSampler g_Resampler = SAMPLER_BILINEAR;
  static wgpu::BindGroupLayout g_ResampleBindGroupLayout;
  static wgpu::RenderPipeline g_ResamplePipeline;
-@@ -60,6 +82,10 @@ static wgpu::Adapter g_adapter;
+@@ -60,6 +89,10 @@ static wgpu::Adapter g_adapter;
  wgpu::Instance g_instance;
  wgpu::AdapterInfo g_adapterInfo;
  static wgpu::SurfaceCapabilities g_surfaceCapabilities;
@@ -9238,7 +9246,7 @@ index 7aff76e..db67aa8 100644
  bool g_hasCoreFeatures = false;
  bool g_bcTexturesSupported = false;
  bool g_astcTexturesSupported = false;
-@@ -197,6 +223,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
+@@ -197,6 +230,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
      return false;
    };
    if (vsync) {
@@ -9250,7 +9258,7 @@ index 7aff76e..db67aa8 100644
      if (supports(wgpu::PresentMode::FifoRelaxed)) {
        return wgpu::PresentMode::FifoRelaxed;
      }
-@@ -530,6 +561,102 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+@@ -530,6 +568,102 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
    };
    g_CopyPremultipliedAlphaPipeline =
        make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
@@ -9353,7 +9361,7 @@ index 7aff76e..db67aa8 100644
  }
  
  void create_resample_pipeline() {
-@@ -644,11 +771,27 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
+@@ -644,11 +778,27 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
      g_resampledFrameBuffer = create_render_texture(width, height, false);
    }
  
@@ -9382,7 +9390,37 @@ index 7aff76e..db67aa8 100644
    ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
    g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
  
-@@ -916,6 +1059,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -764,6 +914,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+     dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;
+     dawnInstanceDescriptor.backendValidationLevel = dawn::native::BackendValidationLevel::Disabled;
+     dawnInstanceDescriptor.SetLoggingCallback(wgpu_log);
++#if defined(_WIN32)
++    // The shader compilers live beside the executable. Hand Dawn that folder so
++    // it opens them by absolute path: with a bare name its load flags fail under
++    // Wine and on some Windows installs (error 87).
++    static const std::string exeDir = [] {
++        char buf[MAX_PATH] = {};
++        const DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
++        std::string dir;
++        if (len > 0) {
++            dir.assign(buf, len);
++            const auto slash = dir.find_last_of("\\/");
++            if (slash != std::string::npos) {
++                dir.resize(slash + 1);
++            }
++        }
++        return dir;
++    }();
++    static const char* const exeDirPtr = exeDir.c_str();
++    if (!exeDir.empty()) {
++        dawnInstanceDescriptor.additionalRuntimeSearchPathsCount = 1;
++        dawnInstanceDescriptor.additionalRuntimeSearchPaths = &exeDirPtr;
++    }
++#endif
+ #ifdef TRACY_ENABLE
+     dawnInstanceDescriptor.platform = tracy_dawn_platform();
+ #endif
+@@ -916,6 +1089,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
          }
          requiredFeatures.push_back(feature);
        }
@@ -9395,7 +9433,7 @@ index 7aff76e..db67aa8 100644
        if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
          // Dawn devices are not thread-safe by default, and Aurora touches the
          // device from the app thread (plane_capture / efb_readback buffer
-@@ -932,6 +1081,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -932,6 +1111,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        if (feature == wgpu::FeatureName::TimestampQuery) {
          requiredFeatures.push_back(feature);
        }
@@ -9407,7 +9445,7 @@ index 7aff76e..db67aa8 100644
  #endif
      }
      // Stash for GraphicsConfig fill after device create (device request below).
-@@ -1043,6 +1197,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1043,6 +1227,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    auto presentMode = best_present_mode(g_config.vsync);
    Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
             magic_enum::enum_name(presentMode));
@@ -9418,7 +9456,7 @@ index 7aff76e..db67aa8 100644
    const auto size = window::get_window_size();
    // Prefer device.HasFeature after successful request (adapter advertised + device accepted).
    const bool dualSrc =
-@@ -1051,7 +1209,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1051,7 +1239,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        .surfaceConfiguration =
            wgpu::SurfaceConfiguration{
                .format = surfaceFormat,
@@ -9431,7 +9469,7 @@ index 7aff76e..db67aa8 100644
                .width = size.native_fb_width,
                .height = size.native_fb_height,
                .presentMode = presentMode,
-@@ -1073,6 +1235,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1073,6 +1265,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    return true;
  }
  
@@ -9463,7 +9501,7 @@ index 7aff76e..db67aa8 100644
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
-@@ -1081,6 +1268,10 @@ void shutdown() {
+@@ -1081,6 +1298,10 @@ void shutdown() {
    g_CopyPipeline = {};
    g_CopyPremultipliedAlphaPipeline = {};
    g_CopyBindGroup = {};
@@ -9474,7 +9512,7 @@ index 7aff76e..db67aa8 100644
    g_ResampleBindGroupLayout = {};
    g_ResamplePipeline = {};
    g_ResampleUniformBuffer = {};
-@@ -1123,9 +1314,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1123,9 +1344,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
    surfaceConfiguration.device = g_device;
@@ -9494,7 +9532,7 @@ index 7aff76e..db67aa8 100644
    }
    g_frameBuffer = create_render_texture(width, height, true);
    g_frameBufferResolved = create_render_texture(width, height, false);
-@@ -1133,6 +1334,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1133,6 +1364,87 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_CopyBindGroup = create_copy_bind_group(present_source());
  }
  
