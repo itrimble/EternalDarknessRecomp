@@ -38,8 +38,9 @@ typedef struct {
     int window_w;         // remembered windowed size, in logical points
     int window_h;
     bool fps_counter;     // frames per second in the window title
-    bool upscaler;        // FSR 1 when the game picture is smaller than the window
-                          // (Metal uses MetalFX instead); off falls back to the blit
+    int upscaler;         // enlarged picture: 0 off (plain blit), 1 automatic
+                          // (MetalFX on the Mac, FSR 1 elsewhere), 2 FSR 1
+    int fsr_sharpness;    // FSR 1 sharpening: 0 soft (0.4), 1 medium (0.8), 2 sharp (1.0)
     // Fictional system failures (insanity.cpp). 0: the game's own effects.
     // 1: this recomp may take a roll and draw a failure inside the window.
     // illusion_style picks which picture, and only matters when modern:

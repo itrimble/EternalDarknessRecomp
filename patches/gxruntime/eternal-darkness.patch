@@ -1,5 +1,5 @@
 diff --git a/backends/aurora/aurora_backend.cpp b/backends/aurora/aurora_backend.cpp
-index d94f811..c5d4304 100644
+index d94f811..941ff66 100644
 --- a/backends/aurora/aurora_backend.cpp
 +++ b/backends/aurora/aurora_backend.cpp
 @@ -11,6 +11,10 @@
@@ -165,9 +165,16 @@ index d94f811..c5d4304 100644
  bool g_graphics_log = false;
  bool g_force_untextured = false;
  bool g_gx_core_enabled = true; // gxcore is the default renderer; DOL_GX_CORE=0 opts out
-@@ -79,9 +187,213 @@ SDL_AudioStream* g_audio_stream = nullptr;
+@@ -78,10 +186,220 @@ u32 g_audio_sample_rate = 32000;
+ SDL_AudioStream* g_audio_stream = nullptr;
  bool g_audio_playing = false;
  int g_audio_prebuffer_ms = 40;
++// A stall drops the scraps and restarts from silence, so the first block
++// after it (or after the very first start) is ramped in over 64 frames: a
++// hard start from a non-zero sample is the click you hear at the resume.
++constexpr u32 kAudioFadeFrames = 64;
++bool g_audio_fade_pending = true;
++u32 g_audio_fade_count = 0;
  int g_audio_max_queue_ms = 250;
 +// Reserve added each time the queue runs dry (a game-thread pause longer than
 +// the buffer, e.g. a scene starting): 20 ms more each time, up to 120 ms.
@@ -379,7 +386,7 @@ index d94f811..c5d4304 100644
  struct PendingTextureMetadata {
      bool valid = false;
      const void* data = nullptr;
-@@ -112,6 +424,32 @@ std::array<PendingTlutMetadata, 20> g_pending_tluts{};
+@@ -112,6 +430,32 @@ std::array<PendingTlutMetadata, 20> g_pending_tluts{};
  // validating sink checked. The live Aurora path stays authoritative; this only
  // proves the consumer survives real FIFO traffic ahead of renderer cutover.
  gxruntime::aurora_recomp::RetailGxFrontend g_shadow_frontend;
@@ -412,7 +419,7 @@ index d94f811..c5d4304 100644
  gxruntime::aurora_recomp::ConsumingAuroraRenderSink g_shadow_packet_sink;
  bool g_shadow_frontend_enabled = false;
  bool g_shadow_frontend_failed = false;
-@@ -124,9 +462,17 @@ bool g_shadow_frontend_failed = false;
+@@ -124,9 +468,17 @@ bool g_shadow_frontend_failed = false;
  gxruntime::gxcore::GxCoreSink g_core_sink;
  unsigned long long g_core_submitted = 0;
  unsigned long long g_core_rejected = 0;
@@ -430,7 +437,7 @@ index d94f811..c5d4304 100644
      if (aurora::gfx::gxcore::submit_draw_plan(plan))
          ++g_core_submitted;
      else
-@@ -244,6 +590,7 @@ void log_callback(AuroraLogLevel level, const char* module, const char* message,
+@@ -244,6 +596,7 @@ void log_callback(AuroraLogLevel level, const char* module, const char* message,
  }
  
  void poll_events() {
@@ -438,7 +445,7 @@ index d94f811..c5d4304 100644
      const AuroraEvent* event = aurora_update();
      while (event != nullptr && event->type != AURORA_NONE) {
          if (event->type == AURORA_EXIT)
-@@ -379,13 +726,39 @@ unsigned long long g_trace_present_scope_frame = 0ull;
+@@ -379,13 +732,39 @@ unsigned long long g_trace_present_scope_frame = 0ull;
  bool g_trace_frame_begun = false;
  unsigned long long g_trace_frames_recorded = 0ull;
  gxruntime::aurora_recomp::trace::TraceWriter g_trace_writer;
@@ -485,7 +492,7 @@ index d94f811..c5d4304 100644
  
  unsigned long long trace_current_frame() {
      return g_trace_present_scope_frame != 0ull ? g_trace_present_scope_frame
-@@ -435,6 +808,17 @@ bool trace_should_record() {
+@@ -435,6 +814,17 @@ bool trace_should_record() {
          g_trace_writer.frame_begin(static_cast<u32>(frame));
          g_trace_frame_begun = true;
          ++g_trace_frames_recorded;
@@ -503,7 +510,7 @@ index d94f811..c5d4304 100644
      }
      return true;
  }
-@@ -442,18 +826,46 @@ bool trace_should_record() {
+@@ -442,18 +832,46 @@ bool trace_should_record() {
  void trace_record_mem_update(u32 address, u32 size, const void* data) {
      if (size == 0 || data == nullptr || !trace_should_record())
          return;
@@ -559,7 +566,7 @@ index d94f811..c5d4304 100644
  }
  
  void trace_close_and_log() {
-@@ -491,6 +903,10 @@ void trace_on_present() {
+@@ -491,6 +909,10 @@ void trace_on_present() {
          trace_close_and_log();
      g_trace_present_scope_frame = 0ull;
      g_trace_frame_begun = false;
@@ -570,7 +577,7 @@ index d94f811..c5d4304 100644
  }
  // ---------------------------------------------------------------------------
  
-@@ -514,11 +930,64 @@ void shadow_frontend_set_array(u32 attr, u32 guest_address, u8 stride) {
+@@ -514,11 +936,64 @@ void shadow_frontend_set_array(u32 attr, u32 guest_address, u8 stride) {
      }
  }
  
@@ -635,7 +642,7 @@ index d94f811..c5d4304 100644
      const void* data = nullptr;
      u32 available = 0;
      if (!g_guest_address_resolver(g_guest_address_resolver_user, address, size,
-@@ -587,6 +1056,45 @@ void shadow_frontend_call_display_list(const void* data, u32 size) {
+@@ -587,6 +1062,45 @@ void shadow_frontend_call_display_list(const void* data, u32 size) {
      }
  }
  
@@ -681,7 +688,7 @@ index d94f811..c5d4304 100644
  void shadow_frontend_write(u64 value, u8 size) {
      if (!g_shadow_frontend_enabled || g_shadow_frontend_failed)
          return;
-@@ -615,24 +1123,7 @@ void shadow_frontend_write(u64 value, u8 size) {
+@@ -615,24 +1129,7 @@ void shadow_frontend_write(u64 value, u8 size) {
      }
      const std::span<const std::uint8_t> fragment(bytes, size);
      if (g_gx_core_enabled) {
@@ -707,7 +714,7 @@ index d94f811..c5d4304 100644
          return;
      }
      if (!g_shadow_frontend.write_fifo(fragment) ||
-@@ -842,130 +1333,1513 @@ void shadow_transform_observer(
+@@ -842,130 +1339,1513 @@ void shadow_transform_observer(
      }
  }
  #endif
@@ -2332,7 +2339,7 @@ index d94f811..c5d4304 100644
          }
          std::fprintf(stderr, "[trace] recording armed path=%s frames=%llu:%llu\n",
                       g_trace_path.c_str(), g_trace_first_frame,
-@@ -1039,85 +2913,444 @@ bool dol_aurora_initialize(int argc, char** argv,
+@@ -1039,85 +2919,478 @@ bool dol_aurora_initialize(int argc, char** argv,
      g_audio_low_log_push = 0;
      g_audio_sample_rate = 32000;
  
@@ -2350,7 +2357,6 @@ index d94f811..c5d4304 100644
 -                         g_audio_prebuffer_ms, g_audio_max_queue_ms);
 -    } else {
 -        std::fprintf(stderr, "[audio] SDL audio initialization failed: %s\n", SDL_GetError());
--    }
 +    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
 +        SDL_AudioSpec spec{};
 +        spec.format = SDL_AUDIO_S16;
@@ -2658,13 +2664,47 @@ index d94f811..c5d4304 100644
 +    return g_display_aspect;
 +}
 +
-+void dol_aurora_set_upscaler(int on) {
-+    aurora::webgpu::set_fsr_enabled(on != 0);
++// ED_FLIP_UPSCALER_MS=<ms>: a test hook, not a player setting. It cycles
++// Off / automatic / FSR 1 on a timer so a single session can show that
++// switching engines mid-run (the Upscaler row's own path) is safe.
++namespace {
++void start_upscaler_flip() {
++    static std::once_flag once;
++    std::call_once(once, [] {
++        const char* env = std::getenv("ED_FLIP_UPSCALER_MS");
++        if (env == nullptr || env[0] == '\0')
++            return;
++        const int ms = std::atoi(env);
++        if (ms < 50)
++            return;
++        std::thread([ms] {
++            int mode = 1;
++            for (;;) {
++                SDL_Delay(static_cast<Uint32>(ms));
++                mode = mode == 0 ? 1 : (mode == 1 ? 2 : 0);
++                dol_aurora_set_upscaler(mode);
++                std::fprintf(stderr, "[upscaler] flip -> %d\n", mode);
++            }
++        }).detach();
++    });
++}
++}  // namespace
++
++void dol_aurora_set_upscaler(int mode) {
++    start_upscaler_flip();  // no-op unless the test hook's env is set
++    // 0 off, 1 automatic (MetalFX on the Mac, FSR 1 elsewhere), 2 FSR 1.
++    if (mode < 0 || mode > 2)
++        mode = 1;
 +#if defined(__APPLE__) && !TARGET_OS_TV
-+    // Metal runs MetalFX for this job; FSR 1 is the fallback and the other
-+    // platforms' upscaler. Off turns both off.
-+    aurora::webgpu::metalfx_set_enabled(on != 0);
++    aurora::webgpu::metalfx_set_enabled(mode == 1);
++    aurora::webgpu::set_fsr_enabled(mode == 2);
++#else
++    aurora::webgpu::set_fsr_enabled(mode != 0);
 +#endif
++}
++
++void dol_aurora_set_fsr_sharpness(float sharpness) {
++    aurora::webgpu::set_fsr_sharpness(sharpness);
 +}
 +
 +const char* dol_aurora_upscaler_name(void) {
@@ -2722,13 +2762,49 @@ index d94f811..c5d4304 100644
 +void dol_aurora_measure_screen(void) {
 +    frame_rate::g_probe = true;
 +}
++
++bool dol_aurora_frames_between(void) {
++    return frame_rate::g_active;
++}
++
++bool dol_aurora_variable_refresh(void) {
++#ifdef __APPLE__
++    float min_hz = 0.f, max_hz = 0.f;
++    int variable = 0, follows = 0;
++    return aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows) && variable != 0;
++#else
++    return false;
++#endif
++}
++
++int dol_aurora_frame_rate_choices(int* out, int max) {
++    std::vector<int> rates{60};
++    for (const int hz : frame_rate::display_rates())
++        if (std::find(rates.begin(), rates.end(), hz) == rates.end())
++            rates.push_back(hz);
++    if (const int screen = dol_aurora_screen_refresh();
++        screen >= 75 && std::find(rates.begin(), rates.end(), screen) == rates.end())
++        rates.push_back(screen);
++    std::sort(rates.begin(), rates.end());
++    // After 60, not sorted in with the numbers: 0 means "follow the display".
++    if (dol_aurora_variable_refresh()) {
++        const auto at = std::find(rates.begin(), rates.end(), 60);
++        rates.insert(at == rates.end() ? rates.begin() : at + 1, 0);
+     }
++    const int count = std::min(static_cast<int>(rates.size()), max);
++    for (int i = 0; i < count; ++i)
++        out[i] = rates[i];
++    return count;
++}
  
 -    poll_events();
 -    g_frame_open = !g_should_quit && aurora_begin_frame();
 -    install_platform_ops();
 -    return true;
-+bool dol_aurora_frames_between(void) {
-+    return frame_rate::g_active;
++void dol_aurora_set_audio_buffer_ms(int ms) {
++    g_audio_prebuffer_ms = std::clamp(ms, 20, 500);
++    if (g_audio_max_queue_ms < g_audio_prebuffer_ms + 100)
++        g_audio_max_queue_ms = g_audio_prebuffer_ms + 100;
  }
  
 -// C2: route nonzero gxcore GapCounters into the structured report. Mirrors
@@ -2736,7 +2812,8 @@ index d94f811..c5d4304 100644
 -// U1/U2 counters the replay table historically omitted). Counter value IS the
 -// fire-count — gap_report_add adds that many occurrences in one call.
 -static void flush_gxcore_gap_counters() {
--#if GXRUNTIME_HAS_AURORA_RECOMP
++void dol_aurora_set_guest_mem1(void* ram, uint32_t size) {
+ #if GXRUNTIME_HAS_AURORA_RECOMP
 -    if (!g_gx_core_enabled)
 -        return;
 -    const gxruntime::gxcore::GapCounters& c = g_core_sink.counters();
@@ -2775,56 +2852,20 @@ index d94f811..c5d4304 100644
 -    if (g_core_rejected != 0)
 -        gap_report_add("gxcore", "submit_rejected", "", 0,
 -                       "draw rejected by the gxcore consumer", g_core_rejected);
-+bool dol_aurora_variable_refresh(void) {
-+#ifdef __APPLE__
-+    float min_hz = 0.f, max_hz = 0.f;
-+    int variable = 0, follows = 0;
-+    return aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows) && variable != 0;
++    g_mem1 = static_cast<std::uint8_t*>(ram);
++    g_mem1_size = ram != nullptr ? size : 0u;
++    install_frontend_mem1();
  #else
 -    (void)0;
-+    return false;
++    (void)ram;
++    (void)size;
  #endif
  }
  
 -void dol_aurora_flush_gap_report(void) {
 -    flush_gxcore_gap_counters();
-+int dol_aurora_frame_rate_choices(int* out, int max) {
-+    std::vector<int> rates{60};
-+    for (const int hz : frame_rate::display_rates())
-+        if (std::find(rates.begin(), rates.end(), hz) == rates.end())
-+            rates.push_back(hz);
-+    if (const int screen = dol_aurora_screen_refresh();
-+        screen >= 75 && std::find(rates.begin(), rates.end(), screen) == rates.end())
-+        rates.push_back(screen);
-+    std::sort(rates.begin(), rates.end());
-+    // After 60, not sorted in with the numbers: 0 means "follow the display".
-+    if (dol_aurora_variable_refresh()) {
-+        const auto at = std::find(rates.begin(), rates.end(), 60);
-+        rates.insert(at == rates.end() ? rates.begin() : at + 1, 0);
-+    }
-+    const int count = std::min(static_cast<int>(rates.size()), max);
-+    for (int i = 0; i < count; ++i)
-+        out[i] = rates[i];
-+    return count;
-+}
-+
-+void dol_aurora_set_audio_buffer_ms(int ms) {
-+    g_audio_prebuffer_ms = std::clamp(ms, 20, 500);
-+    if (g_audio_max_queue_ms < g_audio_prebuffer_ms + 100)
-+        g_audio_max_queue_ms = g_audio_prebuffer_ms + 100;
-+}
-+
-+void dol_aurora_set_guest_mem1(void* ram, uint32_t size) {
-+#if GXRUNTIME_HAS_AURORA_RECOMP
-+    g_mem1 = static_cast<std::uint8_t*>(ram);
-+    g_mem1_size = ram != nullptr ? size : 0u;
-+    install_frontend_mem1();
-+#else
-+    (void)ram;
-+    (void)size;
-+#endif
- }
- 
+-}
+-
  void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user) {
      g_efb_frame_fill = fn;
      g_efb_frame_fill_user = user;
@@ -2844,7 +2885,7 @@ index d94f811..c5d4304 100644
          aurora::gfx::efb_readback::set_continuous(true);
          aurora_request_framebuffer_readback();
      }
-@@ -1169,8 +3402,11 @@ void aurora_backend_present(void) {
+@@ -1169,8 +3442,11 @@ void aurora_backend_present(void) {
      // gxcore accumulates the frame's draws as their spans complete; the final
      // pending draw is only planned at the frame boundary. Submit it into the
      // still-open Aurora frame before end_frame flushes the command list.
@@ -2857,7 +2898,7 @@ index d94f811..c5d4304 100644
      // TEMP DIAG: per-frame gxcore gap-counter deltas so a live
      // goal celebration reveals which skip reason dominates (missing_vcd /
      // "projection never captured" vertex_decode_failures / cull_all_draws vs.
-@@ -1197,12 +3433,21 @@ void aurora_backend_present(void) {
+@@ -1197,12 +3473,21 @@ void aurora_backend_present(void) {
      }
  #endif
      if (g_frame_open) {
@@ -2881,7 +2922,7 @@ index d94f811..c5d4304 100644
          const std::uint8_t* rgba = nullptr;
          std::uint32_t w = 0;
          std::uint32_t h = 0;
-@@ -1212,6 +3457,131 @@ void aurora_backend_present(void) {
+@@ -1212,6 +3497,131 @@ void aurora_backend_present(void) {
          }
      }
      ++g_present_count;
@@ -3013,7 +3054,7 @@ index d94f811..c5d4304 100644
      if (g_frame_pacing_log &&
          (g_present_count <= 10 || (g_present_count % 60) == 0)) {
          const AuroraStats* stats = aurora_get_stats();
-@@ -1432,6 +3802,7 @@ void aurora_backend_present(void) {
+@@ -1432,6 +3842,7 @@ void aurora_backend_present(void) {
      const unsigned long long present_fifo = g_fifo_bytes;
      g_fifo_bytes = 0;
      poll_events();
@@ -3021,7 +3062,7 @@ index d94f811..c5d4304 100644
      if (!g_should_quit) {
          g_frame_open = aurora_begin_frame();
  #if GXRUNTIME_HAS_AURORA_RECOMP
-@@ -1447,6 +3818,13 @@ void aurora_backend_present(void) {
+@@ -1447,6 +3858,13 @@ void aurora_backend_present(void) {
      if (g_graphics_log && present_fifo > 50000ull)
          std::fprintf(stderr, "[gfx] LARGE present=%llu fifo_this_interval=%llu\n",
                       g_present_count, present_fifo);
@@ -3035,7 +3076,7 @@ index d94f811..c5d4304 100644
  }
  
  void aurora_backend_mark_gx_begin(void) {
-@@ -1482,7 +3860,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
+@@ -1482,7 +3900,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
          return;
      g_fifo_bytes += size;
  #if GXRUNTIME_HAS_AURORA_RECOMP
@@ -3050,7 +3091,7 @@ index d94f811..c5d4304 100644
      // Record AFTER the shadow write so MEM_UPDATEs its resolves emitted
      // precede this GX_WRITE in the trace (replay reads them first), and
      // BEFORE the live-Aurora forwarding below so the pristine value is
-@@ -1673,6 +4057,7 @@ void aurora_backend_set_guest_address_resolver(
+@@ -1673,6 +4097,7 @@ void aurora_backend_set_guest_address_resolver(
              &frontend_resolver, frontend_guest_address_resolver_bridge,
              nullptr);
          g_shadow_frontend.reset(&frontend_resolver);
@@ -3058,7 +3099,7 @@ index d94f811..c5d4304 100644
          g_shadow_frontend.set_packet_drain_enabled(g_shadow_frontend_enabled);
          g_shadow_packet_sink.reset();
          // Resolve packet guest addresses to host bytes through the frontend's
-@@ -1737,6 +4122,7 @@ void aurora_backend_set_xfb_black(bool black) {
+@@ -1737,6 +4162,7 @@ void aurora_backend_set_xfb_black(bool black) {
  }
  
  bool aurora_backend_pad_init(void) {
@@ -3066,7 +3107,7 @@ index d94f811..c5d4304 100644
      if (PADInit() == FALSE)
          return false;
  
-@@ -1780,6 +4166,7 @@ bool aurora_backend_pad_init(void) {
+@@ -1780,6 +4206,7 @@ bool aurora_backend_pad_init(void) {
  }
  
  u32 aurora_backend_pad_read(DolPadState state[4]) {
@@ -3074,7 +3115,7 @@ index d94f811..c5d4304 100644
      PADStatus status[4]{};
      const u32 motor_mask = PADRead(status);
      for (u32 i = 0; i < 4; i++) {
-@@ -1796,22 +4183,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
+@@ -1796,22 +4223,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
              .error = status[i].err,
          };
      }
@@ -3116,7 +3157,21 @@ index d94f811..c5d4304 100644
      PADSetSpec(spec);
  }
  
-@@ -1841,13 +4247,16 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1836,18 +4282,43 @@ void aurora_backend_audio_set_sample_rate(u32 sample_rate) {
+                      g_audio_sample_rate);
+ }
+ 
++static void audio_fade_in(s16* samples, u32 frames) {
++    const u32 n = frames < kAudioFadeFrames ? frames : kAudioFadeFrames;
++    for (u32 i = 0; i < n; ++i) {
++        const float gain = static_cast<float>(i) / static_cast<float>(n);
++        samples[i * 2 + 0] = static_cast<s16>(static_cast<float>(samples[i * 2 + 0]) * gain);
++        samples[i * 2 + 1] = static_cast<s16>(static_cast<float>(samples[i * 2 + 1]) * gain);
++    }
++}
++
+ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+     if (g_audio_stream == nullptr || samples == nullptr || frames == 0)
          return;
      const int bytes_per_second =
          static_cast<int>(g_audio_sample_rate) * 2 * static_cast<int>(sizeof(s16));
@@ -3129,13 +3184,26 @@ index d94f811..c5d4304 100644
      const int bytes = static_cast<int>(frames * 2u * sizeof(s16));
      g_audio_push_count++;
  
++    // A pending ramp means this block starts a fresh run of audio.
++    std::vector<s16> faded;
++    if (g_audio_fade_pending) {
++        faded.assign(samples, samples + frames * 2u);
++        audio_fade_in(faded.data(), frames);
++        samples = faded.data();
++        g_audio_fade_pending = false;
++        g_audio_fade_count++;
++        if (g_audio_queue_log)
++            std::fprintf(stderr, "[audio] fade-in %u frames (stall %u)\n",
++                         static_cast<unsigned>(kAudioFadeFrames), g_audio_fade_count);
++    }
++
      int queued = SDL_GetAudioStreamQueued(g_audio_stream);
      unsigned waited_ms = 0;
 +    bool stalled = false;
      while (queued > max_queued_bytes && waited_ms < 20u) {
          g_audio_throttle_count++;
          if (g_audio_queue_log &&
-@@ -1860,11 +4269,51 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1860,11 +4331,56 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                           max_queued_bytes);
          SDL_Delay(1);
          waited_ms++;
@@ -3180,14 +3248,19 @@ index d94f811..c5d4304 100644
 +            std::fprintf(stderr,
 +                         "[audio] ran dry after a %.0f ms pause; keeping %d ms in reserve\n",
 +                         gap_ms, g_audio_prebuffer_ms + g_audio_extra_ms);
-+            if (SDL_PauseAudioStreamDevice(g_audio_stream))
++            if (SDL_PauseAudioStreamDevice(g_audio_stream)) {
 +                g_audio_playing = false;
++                // Drop what is left of the stalled run: the refill block then
++                // starts the queue and can be ramped from silence.
++                (void)SDL_ClearAudioStream(g_audio_stream);
++                g_audio_fade_pending = true;
++            }
 +        }
 +    }
      if (g_audio_queue_log &&
          (g_audio_push_count <= 16 || (g_audio_push_count % 4000) == 0 ||
           (low_queue && g_audio_push_count - g_audio_low_log_push >= 4000))) {
-@@ -1876,6 +4325,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1876,6 +4392,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                       g_audio_push_count, queued, queued + bytes,
                       g_audio_playing ? 1u : 0u, g_audio_throttle_count);
      }
@@ -3209,7 +3282,7 @@ index d94f811..c5d4304 100644
      if (!SDL_PutAudioStreamData(g_audio_stream, samples, bytes))
          std::fprintf(stderr, "[audio] failed to queue samples: %s\n", SDL_GetError());
      else if (!g_audio_playing && queued + bytes >= prebuffer_bytes) {
-@@ -1886,10 +4350,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1886,10 +4417,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
      }
  }
  
@@ -3665,7 +3738,7 @@ index d94f811..c5d4304 100644
      const DolPlatformOps ops = {
          .should_quit = aurora_backend_should_quit,
          .present = aurora_backend_present,
-@@ -1918,6 +4827,7 @@ void install_platform_ops() {
+@@ -1918,6 +4894,7 @@ void install_platform_ops() {
          .audio_set_sample_rate = aurora_backend_audio_set_sample_rate,
          .audio_push = aurora_backend_audio_push,
      };
@@ -9521,7 +9594,7 @@ index 0000000..3d12743
 +
 +}  // namespace aurora::webgpu
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..5166744 100644
+index 7aff76e..e5da9ba 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
 @@ -1,21 +1,36 @@
@@ -9661,7 +9734,7 @@ index 7aff76e..5166744 100644
    uint32_t sampleCount = 1;
    if (multisampled) {
      sampleCount = g_graphicsConfig.msaaSamples;
-@@ -530,6 +593,215 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+@@ -530,6 +593,221 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
    };
    g_CopyPremultipliedAlphaPipeline =
        make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
@@ -9775,7 +9848,13 @@ index 7aff76e..5166744 100644
 +  return same(value, "0") || same(value, "off") || same(value, "false");
 +}
 +
-+static bool g_fsr_enabled = [] {
++static float g_fsr_sharpness = 0.8f;
++
++void set_fsr_sharpness(float sharpness) noexcept {
++  g_fsr_sharpness = sharpness < 0.f ? 0.f : sharpness > 1.f ? 1.f : sharpness;
++}
++
++bool g_fsr_enabled = [] {
 +  // On by default; ED_FSR=0 turns it off for a session (the unit tests do).
 +  const char* env = std::getenv("ED_FSR");
 +  return env == nullptr || env[0] == '\0' || !env_is_off(env);
@@ -9877,7 +9956,7 @@ index 7aff76e..5166744 100644
  }
  
  void create_resample_pipeline() {
-@@ -614,6 +886,21 @@ void create_resample_pipeline() {
+@@ -614,6 +892,21 @@ void create_resample_pipeline() {
        .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
    };
    g_ResampleUniformBuffer = g_device.CreateBuffer(&uniformBufferDescriptor);
@@ -9899,7 +9978,7 @@ index 7aff76e..5166744 100644
  }
  
  wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
-@@ -635,6 +922,140 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
+@@ -635,6 +928,140 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
    return g_device.CreateBindGroup(&bindGroupDescriptor);
  }
  
@@ -9993,7 +10072,7 @@ index 7aff76e..5166744 100644
 +      .out_w = static_cast<float>(width),
 +      .out_h = static_cast<float>(height),
 +      .encode = linear ? 1u : 0u,
-+      .sharpness = 0.8f,
++      .sharpness = g_fsr_sharpness,
 +  };
 +  g_queue.WriteBuffer(g_RcasUniformBuffer, 0, &rcasUniform, sizeof(rcasUniform));
 +  {
@@ -10040,7 +10119,7 @@ index 7aff76e..5166744 100644
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport) {
    const auto& source = present_source();
    const uint32_t width = viewport_extent(viewport.width);
-@@ -644,11 +1065,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
+@@ -644,11 +1071,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
      g_resampledFrameBuffer = create_render_texture(width, height, false);
    }
  
@@ -10075,7 +10154,7 @@ index 7aff76e..5166744 100644
    ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
    g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
  
-@@ -764,6 +1207,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -764,6 +1213,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
      dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;
      dawnInstanceDescriptor.backendValidationLevel = dawn::native::BackendValidationLevel::Disabled;
      dawnInstanceDescriptor.SetLoggingCallback(wgpu_log);
@@ -10105,7 +10184,7 @@ index 7aff76e..5166744 100644
  #ifdef TRACY_ENABLE
      dawnInstanceDescriptor.platform = tracy_dawn_platform();
  #endif
-@@ -916,6 +1382,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -916,6 +1388,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
          }
          requiredFeatures.push_back(feature);
        }
@@ -10118,7 +10197,7 @@ index 7aff76e..5166744 100644
        if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
          // Dawn devices are not thread-safe by default, and Aurora touches the
          // device from the app thread (plane_capture / efb_readback buffer
-@@ -932,6 +1404,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -932,6 +1410,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        if (feature == wgpu::FeatureName::TimestampQuery) {
          requiredFeatures.push_back(feature);
        }
@@ -10130,7 +10209,7 @@ index 7aff76e..5166744 100644
  #endif
      }
      // Stash for GraphicsConfig fill after device create (device request below).
-@@ -1043,6 +1520,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1043,6 +1526,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    auto presentMode = best_present_mode(g_config.vsync);
    Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
             magic_enum::enum_name(presentMode));
@@ -10141,7 +10220,7 @@ index 7aff76e..5166744 100644
    const auto size = window::get_window_size();
    // Prefer device.HasFeature after successful request (adapter advertised + device accepted).
    const bool dualSrc =
-@@ -1051,7 +1532,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1051,7 +1538,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        .surfaceConfiguration =
            wgpu::SurfaceConfiguration{
                .format = surfaceFormat,
@@ -10154,7 +10233,7 @@ index 7aff76e..5166744 100644
                .width = size.native_fb_width,
                .height = size.native_fb_height,
                .presentMode = presentMode,
-@@ -1073,6 +1558,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1073,6 +1564,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    return true;
  }
  
@@ -10186,7 +10265,7 @@ index 7aff76e..5166744 100644
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
-@@ -1081,8 +1591,18 @@ void shutdown() {
+@@ -1081,8 +1597,18 @@ void shutdown() {
    g_CopyPipeline = {};
    g_CopyPremultipliedAlphaPipeline = {};
    g_CopyBindGroup = {};
@@ -10205,7 +10284,7 @@ index 7aff76e..5166744 100644
    g_ResampleUniformBuffer = {};
    g_resampledFrameBuffer = {};
    g_frameBuffer = {};
-@@ -1123,9 +1643,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1123,9 +1649,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
    surfaceConfiguration.device = g_device;
@@ -10225,7 +10304,7 @@ index 7aff76e..5166744 100644
    }
    g_frameBuffer = create_render_texture(width, height, true);
    g_frameBufferResolved = create_render_texture(width, height, false);
-@@ -1133,6 +1663,97 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1133,6 +1669,97 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_CopyBindGroup = create_copy_bind_group(present_source());
  }
  
@@ -10324,7 +10403,7 @@ index 7aff76e..5166744 100644
    gfx::gpu_synchronize();
    if (!g_instance || !g_device) {
 diff --git a/graphics/aurora/lib/webgpu/gpu.hpp b/graphics/aurora/lib/webgpu/gpu.hpp
-index cd65d98..caf11e6 100644
+index cd65d98..2bb7271 100644
 --- a/graphics/aurora/lib/webgpu/gpu.hpp
 +++ b/graphics/aurora/lib/webgpu/gpu.hpp
 @@ -60,12 +60,33 @@ extern bool g_bcTexturesSupported;
@@ -10362,7 +10441,7 @@ index cd65d98..caf11e6 100644
  const TextureWithSampler& present_source() noexcept;
  wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source);
  void set_resampler(AuroraSampler sampler) noexcept;
-@@ -73,6 +94,15 @@ AuroraSampler get_resampler() noexcept;
+@@ -73,6 +94,17 @@ AuroraSampler get_resampler() noexcept;
  Viewport calculate_present_viewport(uint32_t surface_width, uint32_t surface_height, uint32_t content_width,
                                      uint32_t content_height) noexcept;
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport);
@@ -10372,13 +10451,15 @@ index cd65d98..caf11e6 100644
 +// picture is not being enlarged, or the pipelines are not ready.
 +void set_fsr_enabled(bool enabled) noexcept;
 +bool fsr_enabled() noexcept;
++// RCAS strength, 0 to 1 (AMD's lobe is scaled by it). 0.8 is the default.
++void set_fsr_sharpness(float sharpness) noexcept;
 +bool fsr_upscaling(const TextureWithSampler& source, const Viewport& viewport) noexcept;
 +const TextureWithSampler& fsr_upscale(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
 +                                      const Viewport& viewport);
  void draw_clear(const wgpu::RenderPassEncoder& pass, bool clearColor, bool clearAlpha, bool clearDepth,
                  const Vec4<float>& clearColorValue, float clearDepthValue);
  
-@@ -81,4 +111,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
+@@ -81,4 +113,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
  void cache_prune();
  void cache_shutdown();
  
@@ -15434,7 +15515,7 @@ index 9c2f7bb..6dd6411 100644
 +
  #endif
 diff --git a/include/gxruntime/aurora_backend.h b/include/gxruntime/aurora_backend.h
-index 6ef4cf4..9169a04 100644
+index 6ef4cf4..78ffc08 100644
 --- a/include/gxruntime/aurora_backend.h
 +++ b/include/gxruntime/aurora_backend.h
 @@ -5,6 +5,7 @@
@@ -15482,7 +15563,7 @@ index 6ef4cf4..9169a04 100644
  
  // C2: walk nonzero gxcore GapCounters into the process-global gap_report.
  // Call once before gap_report_write_json on the live Strikers path so
-@@ -40,6 +59,213 @@ void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user);
+@@ -40,6 +59,216 @@ void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user);
  // from shutdown (second call only bumps if counters grew).
  void dol_aurora_flush_gap_report(void);
  
@@ -15630,7 +15711,10 @@ index 6ef4cf4..9169a04 100644
 +// FSR 1 (EASU + RCAS) for a picture smaller than the window, on backends that
 +// do not bring their own upscaler (Windows D3D12, Linux Vulkan). Metal uses
 +// MetalFX instead. On by default; ED_FSR=0 turns it off for a session.
-+void dol_aurora_set_upscaler(int on);
++// 0 off, 1 automatic (MetalFX on the Mac, FSR 1 elsewhere), 2 FSR 1.
++void dol_aurora_set_upscaler(int mode);
++// RCAS strength for FSR 1, 0 to 1; 0.8 is the default.
++void dol_aurora_set_fsr_sharpness(float sharpness);
 +// What the upscaler is called on this platform ("MetalFX" on the Mac, "FSR 1"
 +// elsewhere), for the Options row's value.
 +const char* dol_aurora_upscaler_name(void);

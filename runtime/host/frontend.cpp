@@ -862,17 +862,46 @@ void build_options() {
     g_rows.push_back(scale);
 
 #ifndef __PROSPERO__
-    Row upscaler{"Upscaler", g_settings.upscaler ? dol_aurora_upscaler_name() : "Off"};
-    upscaler.note = g_settings.upscaler
-                        ? "A picture smaller than the window is enlarged before it is shown. Off: "
-                          "the plain blit."
-                        : "Off: the picture is enlarged with one bilinear sample. Applies at once.";
-    upscaler.change = [](int dir) {
-        g_settings.upscaler = !g_settings.upscaler;
-        dol_aurora_set_upscaler(g_settings.upscaler ? 1 : 0);
-        std::fprintf(stderr, "[upscaler] %s\n", g_settings.upscaler ? "FSR 1" : "off");
+    // Off, the platform's own upscaler, and on the Mac FSR 1 as well, so MetalFX
+    // and FSR can be compared on the same screen.
+    static const char* const kEnginesWithFsr[] = {"Off", "MetalFX", "FSR 1"};
+    static const char* const kEnginesPlain[] = {"Off", "FSR 1"};
+    const bool has_metalfx = std::strcmp(dol_aurora_upscaler_name(), "MetalFX") == 0;
+    const int upscaler_choices = has_metalfx ? 3 : 2;
+    const char* upscaler_label =
+        g_settings.upscaler <= 0 ? "Off" : (has_metalfx ? kEnginesWithFsr : kEnginesPlain)[g_settings.upscaler];
+    Row upscaler{"Upscaler", upscaler_label};
+    upscaler.note = g_settings.upscaler == 0
+                        ? "Off: the picture is enlarged with one bilinear sample. Applies at once."
+                        : has_metalfx && g_settings.upscaler == 1
+                              ? "MetalFX enlarges a picture smaller than the window. Off: the plain "
+                                "blit. FSR 1 does the same job and can be compared here."
+                              : "FSR 1 enlarges a picture smaller than the window: edges rebuilt, "
+                                "then sharpened. Applies at once.";
+    upscaler.change = [upscaler_choices, has_metalfx](int dir) {
+        int mode = g_settings.upscaler;
+        cycle(mode, upscaler_choices, dir);
+        g_settings.upscaler = mode;
+        dol_aurora_set_upscaler(mode);
+        std::fprintf(stderr, "[upscaler] %s\n",
+                     mode == 0 ? "off"
+                               : (has_metalfx ? kEnginesWithFsr : kEnginesPlain)[mode]);
     };
     g_rows.push_back(upscaler);
+
+    if (has_metalfx || g_settings.upscaler != 1) {
+        static const char* const kSharpness[] = {"Soft", "Medium", "Sharp"};
+        Row sharpness{"FSR sharpening", kSharpness[std::clamp(g_settings.fsr_sharpness, 0, 2)]};
+        sharpness.note = "How hard FSR 1's last pass sharpens. Medium leaves edges crisp without "
+                         "the white rim a harder setting can put round text.";
+        sharpness.change = [](int dir) {
+            int v = std::clamp(g_settings.fsr_sharpness, 0, 2);
+            cycle(v, 3, dir);
+            g_settings.fsr_sharpness = v;
+            dol_aurora_set_fsr_sharpness(v == 0 ? 0.4f : v == 2 ? 1.0f : 0.8f);
+        };
+        g_rows.push_back(sharpness);
+    }
 #endif
 
     int choices[8];
