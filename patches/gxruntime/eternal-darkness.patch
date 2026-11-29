@@ -10695,7 +10695,7 @@ index c8c9549..632b2b9 100644
 -
 -#endif
 diff --git a/graphics/aurora/lib/window.cpp b/graphics/aurora/lib/window.cpp
-index 74864c3..79edfb3 100644
+index 74864c3..1995f06 100644
 --- a/graphics/aurora/lib/window.cpp
 +++ b/graphics/aurora/lib/window.cpp
 @@ -29,6 +29,13 @@ extern "C" void Android_UnlockActivityMutex(void);
@@ -10726,12 +10726,19 @@ index 74864c3..79edfb3 100644
  // F2 metric surface: when both non-zero, EFB (fb_width/fb_height) is forced
  // to this size regardless of SDL window / display scale / aspect-fit.
  uint32_t g_fixedEfbWidth = 0;
-@@ -56,6 +69,64 @@ std::atomic_bool g_surfaceReady = true;
+@@ -56,6 +69,71 @@ std::atomic_bool g_surfaceReady = true;
  #endif
  bool g_lastPaused = false;
  bool g_gotFocus = false;
 +// 0 windowed, 1 borderless, 2 fullscreen. Startup stays -1 until the host says.
 +int g_startupWindowMode = -1;
++// The menus are one two-page spread with a footer along the foot; below
++// 960x600 the footer runs into the page and the version line is cut. That is a
++// handheld-sized window, so the floor is the smallest size the spread reads at
++// rather than the game's own 640x480.
++constexpr int kMinimumWindowWidth = 960;
++constexpr int kMinimumWindowHeight = 600;
++
 +int g_windowMode = 0;
 +int g_windowedW = 960;
 +int g_windowedH = 600;
@@ -10791,7 +10798,7 @@ index 74864c3..79edfb3 100644
  
  bool operator==(const AuroraWindowSize& lhs, const AuroraWindowSize& rhs) {
    return lhs.width == rhs.width && lhs.height == rhs.height && lhs.fb_width == rhs.fb_width &&
-@@ -95,6 +166,9 @@ void resize_swapchain() noexcept {
+@@ -95,6 +173,9 @@ void resize_swapchain() noexcept {
        Log.info("Display scale changed to {}", size.scale);
      }
    }
@@ -10801,7 +10808,7 @@ index 74864c3..79edfb3 100644
    g_windowSize = size;
    if (g_renderer != nullptr) {
      SDL_SetRenderLogicalPresentation(g_renderer, static_cast<int>(size.native_fb_width),
-@@ -171,6 +245,7 @@ void process_event(SDL_Event& event) {
+@@ -171,6 +252,7 @@ void process_event(SDL_Event& event) {
      break;
    }
    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
@@ -10809,7 +10816,7 @@ index 74864c3..79edfb3 100644
      resize_swapchain();
      g_events.push_back(AuroraEvent{
          .type = AURORA_WINDOW_RESIZED,
-@@ -254,6 +329,9 @@ const AuroraEvent* poll_events() {
+@@ -254,6 +336,9 @@ const AuroraEvent* poll_events() {
        break;
      }
    }
@@ -10819,7 +10826,7 @@ index 74864c3..79edfb3 100644
    g_events.push_back(AuroraEvent{
        .type = AURORA_NONE,
    });
-@@ -261,34 +339,69 @@ const AuroraEvent* poll_events() {
+@@ -261,34 +346,69 @@ const AuroraEvent* poll_events() {
  }
  
  bool create_window(AuroraBackend backend) {
@@ -10897,7 +10904,7 @@ index 74864c3..79edfb3 100644
  
    const auto props = SDL_CreateProperties();
    TRY(SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, g_config.appName), "Failed to set {}: {}",
-@@ -310,7 +423,8 @@ bool create_window(AuroraBackend backend) {
+@@ -310,7 +430,8 @@ bool create_window(AuroraBackend backend) {
      Log.error("Failed to create window: {}", SDL_GetError());
      return false;
    }
@@ -10907,7 +10914,7 @@ index 74864c3..79edfb3 100644
    set_window_icon();
    return true;
  }
-@@ -343,14 +457,66 @@ void destroy_window() {
+@@ -343,14 +464,66 @@ void destroy_window() {
    }
  }
  
@@ -10976,7 +10983,7 @@ index 74864c3..79edfb3 100644
    TRY(SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"), "Error setting {}: {}", SDL_HINT_ORIENTATIONS,
        SDL_GetError());
    TRY(SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_VIDEO), "Error initializing SDL: {}", SDL_GetError());
-@@ -401,6 +567,17 @@ AuroraWindowSize get_window_size() {
+@@ -401,6 +574,17 @@ AuroraWindowSize get_window_size() {
    if (g_fixedEfbWidth > 0u && g_fixedEfbHeight > 0u) {
      fb_w = static_cast<int>(g_fixedEfbWidth);
      fb_h = static_cast<int>(g_fixedEfbHeight);
@@ -10994,7 +11001,7 @@ index 74864c3..79edfb3 100644
    } else {
      if (g_frameBufferScale > 0.f) {
        const auto [baseW, baseH] = vi::configured_fb_size();
-@@ -413,14 +590,40 @@ AuroraWindowSize get_window_size() {
+@@ -413,14 +597,40 @@ AuroraWindowSize get_window_size() {
      if (g_frameBufferAspectFit) {
        const auto [baseW, baseH] = vi::configured_fb_size();
        if (baseW > 0 && baseH > 0) {
@@ -11037,7 +11044,7 @@ index 74864c3..79edfb3 100644
    const float scale = SDL_GetWindowDisplayScale(g_window);
    return {
        .width = static_cast<uint32_t>(width),
-@@ -481,13 +684,108 @@ void set_title(const char* title) {
+@@ -481,13 +691,122 @@ void set_title(const char* title) {
    TRY_WARN(SDL_SetWindowTitle(g_window, title), "Failed to set window title: {}", SDL_GetError());
  }
  
@@ -11136,7 +11143,15 @@ index 74864c3..79edfb3 100644
 +void lock_minimum_size() {
 +  if (g_window == nullptr || g_windowMode != 0)
 +    return;
-+  SDL_SetWindowMinimumSize(g_window, 640, 480);
++  SDL_SetWindowMinimumSize(g_window, kMinimumWindowWidth, kMinimumWindowHeight);
++  // SDL's minimum applies to the user dragging the edge; a size asked for at
++  // startup (a small settings.ini) is raised here.
++  int w = 0, h = 0;
++  SDL_GetWindowSize(g_window, &w, &h);
++  if (w < kMinimumWindowWidth || h < kMinimumWindowHeight) {
++    SDL_SetWindowSize(g_window, w < kMinimumWindowWidth ? kMinimumWindowWidth : w,
++                      h < kMinimumWindowHeight ? kMinimumWindowHeight : h);
++  }
 +}
 +
  void set_window_size(uint32_t width, uint32_t height) {
@@ -11144,10 +11159,16 @@ index 74864c3..79edfb3 100644
 +  // picture aspect makes a frame wider than the screen.
 +  if (g_windowMode != 0)
 +    return;
++  // The floor applies to sizes the game asks for too, not only to the user
++  // dragging the edge.
++  if (width < static_cast<uint32_t>(kMinimumWindowWidth))
++    width = kMinimumWindowWidth;
++  if (height < static_cast<uint32_t>(kMinimumWindowHeight))
++    height = kMinimumWindowHeight;
    TRY_WARN(SDL_RestoreWindow(g_window), "Failed to un-maximize window: {}", SDL_GetError());
    TRY_WARN(SDL_SetWindowSize(g_window, width, height), "Failed to set window size: {}", SDL_GetError());
  }
-@@ -524,6 +822,26 @@ void set_frame_buffer_scale(float scale) {
+@@ -524,6 +843,26 @@ void set_frame_buffer_scale(float scale) {
    request_frame_buffer_resize();
  }
  
