@@ -68,6 +68,16 @@ build-win-cross/d3dcompiler/ (Windows SDK Redist\D3D\x64, or the system32 copy
 after `winetricks d3dcompiler_47`), and the stage writes its SHA-256 to
 win-stage/build-d3dcompiler-sha.
 
+Dawn needs two source patches on Windows, both in tools/win and both safe to
+run twice: patch-dawn-d3d11on12.sh makes the D3D11On12 export optional (Wine and
+D3DMetal do not provide it) and patch-dawn-d3d12-hdr.sh gives the swapchain its
+DXGI colour space, scRGB for a 16-bit float one and HDR10 PQ for a 10-bit one,
+which is what makes the HDR setting work on Windows.
+
+The executable is a GUI-subsystem program, so no console window opens beside
+the game. Its diagnostics go to saves/log.txt (stdout and stderr both), and
+ED_LOG_STDERR=1 keeps them on stderr for a terminal or a debugger.
+
 On the Mac, Wine alone is not enough: it opens a window, Dawn finds no Direct3D
 12 adapter, falls back to the null backend and aborts on its first staging
 buffer. CrossOver 25.1 with Apple's D3DMetal does run it. Set

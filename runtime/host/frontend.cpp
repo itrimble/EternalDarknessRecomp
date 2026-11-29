@@ -862,12 +862,11 @@ void build_options() {
     g_rows.push_back(scale);
 
 #ifndef __PROSPERO__
-    Row upscaler{"Upscaler", g_settings.upscaler ? "FSR 1" : "Off"};
+    Row upscaler{"Upscaler", g_settings.upscaler ? dol_aurora_upscaler_name() : "Off"};
     upscaler.note = g_settings.upscaler
-                        ? "A picture smaller than the window is enlarged with AMD's FSR 1 (edges "
-                          "rebuilt, then sharpened). Off: the plain blit."
-                        : "Off: the picture is enlarged with one bilinear sample. FSR 1 rebuilds "
-                          "edges instead. Applies at once.";
+                        ? "A picture smaller than the window is enlarged before it is shown. Off: "
+                          "the plain blit."
+                        : "Off: the picture is enlarged with one bilinear sample. Applies at once.";
     upscaler.change = [](int dir) {
         g_settings.upscaler = !g_settings.upscaler;
         dol_aurora_set_upscaler(g_settings.upscaler ? 1 : 0);

@@ -133,6 +133,13 @@ endif()
 if(WIN32)
     # File names in UTF-8 everywhere, so non-ASCII folder and user names work.
     target_sources(EternalDarkness PRIVATE tools/win/utf8.manifest)
+    # A GUI-subsystem executable, like the Mac .app: no console window beside
+    # the game. main() is still the entry point; host/main.c moves the log
+    # into saves/log.txt when there is no console attached.
+    set_target_properties(EternalDarkness PROPERTIES WIN32_EXECUTABLE TRUE)
+    if(MSVC)
+        target_link_options(EternalDarkness PRIVATE "/ENTRY:mainCRTStartup")
+    endif()
 endif()
 # The generated chunks are huge switch-heavy units: no warnings, and keep the
 # optimiser from spending minutes on each.

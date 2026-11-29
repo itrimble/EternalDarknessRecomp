@@ -23,6 +23,11 @@
 #include "gxruntime/savestate.h"
 #include "host/audio.h"
 
+#if defined(_WIN32)
+#include <direct.h>
+#include <io.h>
+#endif
+
 #if defined(__APPLE__) && !TARGET_OS_TV
 #include <pthread/qos.h>
 #endif
@@ -689,6 +694,17 @@ static void* perf_monitor(void*) {
 #endif
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    // The Windows build is a GUI-subsystem executable, like the Mac .app: no
+    // console window opens beside the game, so stderr is not a terminal. Keep
+    // the diagnostics in saves/log.txt (next to the crash reports) rather than
+    // dropping them. ED_LOG_STDERR=1 keeps stderr for a terminal or debugger.
+    if (getenv("ED_LOG_STDERR") == NULL && _isatty(_fileno(stderr)) == 0) {
+        (void)_mkdir("saves");
+        if (freopen("saves/log.txt", "w", stderr) != NULL)
+            (void)freopen("saves/log.txt", "a", stdout);
+    }
+#endif
     // Keep stdout/stderr unbuffered so diagnostics are not lost when a worker
     // thread calls abort() (e.g. an Aurora FATAL) before buffered output is
     // flushed.
