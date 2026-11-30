@@ -22,6 +22,7 @@ void quickstate_init(void);
 // Turn key presses and the test triggers into requests. Cheap; call it every
 // few thousand blocks.
 void quickstate_poll(unsigned long long blocks);
+void quickstate_service_frame(void);
 
 // Queue a save to / load from a given file (the in-game menu's slots).
 void quickstate_request_save(const char* path);

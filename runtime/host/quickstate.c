@@ -126,6 +126,7 @@ int g_quickstate_pending;
 
 static char g_path[QS_PATH_MAX];
 static char g_test_load_path[QS_PATH_MAX];
+static int g_save_frame = -2;  // -2 unread, -1 off, else frames left
 static bool g_save_at_armed;
 static unsigned long long g_save_at;
 static bool g_load_at_armed;
@@ -273,6 +274,23 @@ static void toggle_recording(void) {
     fprintf(stderr, "[record] saving the moment to start from\n");
 }
 #endif
+
+// Called from the guest's pad read (hle_PADRead): a clean frame boundary with
+// the GX decoder idle, which is where a state can be taken reliably. A signal
+// can land mid-frame and gives a state that restores to fps=0.
+void quickstate_service_frame(void) {
+    if (g_save_frame == -2) {
+        g_save_frame = -1;
+        const char* at = getenv("ED_QUICKSAVE_AT_FRAME");
+        if (at != NULL && at[0] != '\0')
+            g_save_frame = atoi(at);
+    }
+    if (g_save_frame >= 0 && g_save_frame-- == 0) {
+        g_save_frame = -1;
+        fprintf(stderr, "[quickstate] save at frame (ED_QUICKSAVE_AT_FRAME)\n");
+        request(QS_SAVE, g_path);
+    }
+}
 
 void quickstate_poll(unsigned long long blocks) {
     g_blocks = blocks;

@@ -3634,6 +3634,7 @@ static void hle_PADRead(CPUState* cpu) {
     hold_stats(cpu);
     apply_debug_views(cpu);
     apply_jump_to_game(cpu);
+    quickstate_service_frame();
     spawn_requested(cpu);
     u32 motor_mask = dol_platform_pad_read(state);
     if (camera_pad_buttons(cpu, state[0].button))
