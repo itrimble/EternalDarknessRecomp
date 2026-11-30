@@ -59,6 +59,16 @@ for tok in $(cat /tmp/pkg-link.sh); do
     -l*) echo "$tok" >> "$OUT/lib/link.txt" ;;
   esac
 done
+# Build-tree shared libraries that the link line names with -l<name> rather than
+# a path never reach lib/ above. RmlUi is linked that way, and the first package
+# built with this script started on a Deck only after "librmlui.so: cannot open
+# shared object file" was fixed by copying it in by hand.
+for so in "$B"/lib*.so*; do
+  [ -f "$so" ] || continue
+  b=$(basename "$so")
+  [ -f "$OUT/lib/$b" ] || { cp -L "$so" "$OUT/lib/$b"; echo "lib/$b" >> "$OUT/lib/link.txt"; }
+done
+
 for l in libstdc++.so.6 libgcc_s.so.1; do
   cp -L "/usr/lib/x86_64-linux-gnu/$l" "$OUT/lib/link/$l"; echo "lib/link/$l" >> "$OUT/lib/link.txt"
 done
