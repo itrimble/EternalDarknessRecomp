@@ -3415,7 +3415,15 @@ extern "C" void frontend_frame(void) {
     // [,ammo][,one_hit][,view=N][,row=N]: when it opens (ED_PAD_SCRIPT can
     // hold the four), the settings named go on (row: the one selected) and it
     // closes hold_ms later.
-    if (controls_take_debug_request() && ensure_ui()) {
+    // ED_DEBUG_MENU_OPEN=1 (testing): open it without the four-button hold, so
+    // a script or an SSH session can drive the rows.
+    static bool debug_env_done = false;
+    bool debug_env = false;
+    if (!debug_env_done && std::getenv("ED_DEBUG_MENU_OPEN") != nullptr) {
+        debug_env_done = true;
+        debug_env = true;
+    }
+    if ((controls_take_debug_request() || debug_env) && ensure_ui()) {
         g_in_game = true;
         g_screen = Screen::Debug;
         g_selected = 0;
