@@ -6,12 +6,20 @@ Sanity's Requiem into a native Linux game.
 
 1. Put your disc image here: an .iso or .gcm of the European (GEDP01)
    GameCube disc. The USA disc is not supported.
+
 2. Run play.sh. On a Steam Deck, in Desktop Mode: Steam > Add a Non-Steam
    Game > Browse > this folder > play.sh. Then play it from Game Mode.
 
 The first start translates your disc and builds the game from it, which
 takes a few minutes (about 4 on a Steam Deck; a window shows the time
 left). After that it starts straight away. If you swap in a different disc image it builds again.
+
+On a Steam Deck, play it from Game Mode, not Desktop Mode. Desktop Mode's
+compositor throttles an unfocused window to 20 fps, which looks like the game
+being slow; the same session in Game Mode runs at 60. The binary is built
+against glibc 2.39 for SteamOS's 2.43, so do not rebuild it on a current Arch
+host: that asks for glibc 2.44 and will not start. Use build-in-container.sh,
+which pins Ubuntu 24.04 for this reason.
 
 Saves, settings and logs stay in this folder (saves/, settings.ini,
 ed-*.dolcard, logs/).

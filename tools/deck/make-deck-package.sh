@@ -6,11 +6,14 @@
 # container (it needs the container's clang for the two launcher objects and
 # DolRecomp).
 set -e
-SRC=/home/deck/src/PS5_EternalDarkness
-B=$SRC/build-linux
 HERE=$(dirname "$(readlink -f "$0")")
-OUT=${1:-/home/deck/src/pkgtest/EternalDarknessRecomp}
-ZIGDIR=/home/deck/src/toolchains/zig-x86_64-linux-0.14.1
+# Defaults derive from this script's own location (src/tools/deck), so the tree
+# does not have to live at /home/deck/src. Override with the ED_* variables when
+# the build happens elsewhere, e.g. inside the edbuild container.
+SRC=${ED_SRC:-$(cd "$HERE/../.." && pwd)}
+B=${ED_BUILD:-$SRC/build-linux}
+OUT=${1:-${ED_OUT:-$(dirname "$SRC")/pkgtest/EternalDarknessRecomp}}
+ZIGDIR=${ED_ZIG:-/home/deck/src/toolchains/zig-x86_64-linux-0.14.1}
 
 rm -rf "$OUT"
 mkdir -p "$OUT/lib/link" "$OUT/obj" "$OUT/include" "$OUT/runtime/host" "$OUT/tools" \
