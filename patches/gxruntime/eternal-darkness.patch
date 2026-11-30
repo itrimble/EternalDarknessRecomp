@@ -1,5 +1,5 @@
 diff --git a/backends/aurora/aurora_backend.cpp b/backends/aurora/aurora_backend.cpp
-index d94f811..941ff66 100644
+index d94f811..894d54c 100644
 --- a/backends/aurora/aurora_backend.cpp
 +++ b/backends/aurora/aurora_backend.cpp
 @@ -11,6 +11,10 @@
@@ -2339,40 +2339,14 @@ index d94f811..941ff66 100644
          }
          std::fprintf(stderr, "[trace] recording armed path=%s frames=%llu:%llu\n",
                       g_trace_path.c_str(), g_trace_first_frame,
-@@ -1039,85 +2919,478 @@ bool dol_aurora_initialize(int argc, char** argv,
-     g_audio_low_log_push = 0;
-     g_audio_sample_rate = 32000;
+@@ -1055,69 +2935,462 @@ bool dol_aurora_initialize(int argc, char** argv,
+         std::fprintf(stderr, "[audio] SDL audio initialization failed: %s\n", SDL_GetError());
+     }
  
--    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
--        SDL_AudioSpec spec{};
--        spec.format = SDL_AUDIO_S16;
--        spec.channels = 2;
--        spec.freq = static_cast<int>(g_audio_sample_rate);
--        g_audio_stream = SDL_OpenAudioDeviceStream(
--            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
--        if (g_audio_stream == nullptr)
--            std::fprintf(stderr, "[audio] SDL output unavailable: %s\n", SDL_GetError());
--        else if (g_audio_queue_log)
--            std::fprintf(stderr, "[audio-queue] prebuffer_ms=%d max_queue_ms=%d\n",
--                         g_audio_prebuffer_ms, g_audio_max_queue_ms);
--    } else {
--        std::fprintf(stderr, "[audio] SDL audio initialization failed: %s\n", SDL_GetError());
-+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-+        SDL_AudioSpec spec{};
-+        spec.format = SDL_AUDIO_S16;
-+        spec.channels = 2;
-+        spec.freq = static_cast<int>(g_audio_sample_rate);
-+        g_audio_stream = SDL_OpenAudioDeviceStream(
-+            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-+        if (g_audio_stream == nullptr)
-+            std::fprintf(stderr, "[audio] SDL output unavailable: %s\n", SDL_GetError());
-+        else if (g_audio_queue_log)
-+            std::fprintf(stderr, "[audio-queue] prebuffer_ms=%d max_queue_ms=%d\n",
-+                         g_audio_prebuffer_ms, g_audio_max_queue_ms);
-+    } else {
-+        std::fprintf(stderr, "[audio] SDL audio initialization failed: %s\n", SDL_GetError());
-+    }
-+
+-    poll_events();
+-    g_frame_open = !g_should_quit && aurora_begin_frame();
+-    install_platform_ops();
+-    return true;
 +    poll_events();
 +    g_frame_open = !g_should_quit && aurora_begin_frame();
 +    install_platform_ops();
@@ -2757,54 +2731,6 @@ index d94f811..941ff66 100644
 +
 +int dol_aurora_screen_refresh(void) {
 +    return static_cast<int>(std::lround(1e9 / frame_rate::screen_period()));
-+}
-+
-+void dol_aurora_measure_screen(void) {
-+    frame_rate::g_probe = true;
-+}
-+
-+bool dol_aurora_frames_between(void) {
-+    return frame_rate::g_active;
-+}
-+
-+bool dol_aurora_variable_refresh(void) {
-+#ifdef __APPLE__
-+    float min_hz = 0.f, max_hz = 0.f;
-+    int variable = 0, follows = 0;
-+    return aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows) && variable != 0;
-+#else
-+    return false;
-+#endif
-+}
-+
-+int dol_aurora_frame_rate_choices(int* out, int max) {
-+    std::vector<int> rates{60};
-+    for (const int hz : frame_rate::display_rates())
-+        if (std::find(rates.begin(), rates.end(), hz) == rates.end())
-+            rates.push_back(hz);
-+    if (const int screen = dol_aurora_screen_refresh();
-+        screen >= 75 && std::find(rates.begin(), rates.end(), screen) == rates.end())
-+        rates.push_back(screen);
-+    std::sort(rates.begin(), rates.end());
-+    // After 60, not sorted in with the numbers: 0 means "follow the display".
-+    if (dol_aurora_variable_refresh()) {
-+        const auto at = std::find(rates.begin(), rates.end(), 60);
-+        rates.insert(at == rates.end() ? rates.begin() : at + 1, 0);
-     }
-+    const int count = std::min(static_cast<int>(rates.size()), max);
-+    for (int i = 0; i < count; ++i)
-+        out[i] = rates[i];
-+    return count;
-+}
- 
--    poll_events();
--    g_frame_open = !g_should_quit && aurora_begin_frame();
--    install_platform_ops();
--    return true;
-+void dol_aurora_set_audio_buffer_ms(int ms) {
-+    g_audio_prebuffer_ms = std::clamp(ms, 20, 500);
-+    if (g_audio_max_queue_ms < g_audio_prebuffer_ms + 100)
-+        g_audio_max_queue_ms = g_audio_prebuffer_ms + 100;
  }
  
 -// C2: route nonzero gxcore GapCounters into the structured report. Mirrors
@@ -2812,8 +2738,7 @@ index d94f811..941ff66 100644
 -// U1/U2 counters the replay table historically omitted). Counter value IS the
 -// fire-count — gap_report_add adds that many occurrences in one call.
 -static void flush_gxcore_gap_counters() {
-+void dol_aurora_set_guest_mem1(void* ram, uint32_t size) {
- #if GXRUNTIME_HAS_AURORA_RECOMP
+-#if GXRUNTIME_HAS_AURORA_RECOMP
 -    if (!g_gx_core_enabled)
 -        return;
 -    const gxruntime::gxcore::GapCounters& c = g_core_sink.counters();
@@ -2852,20 +2777,64 @@ index d94f811..941ff66 100644
 -    if (g_core_rejected != 0)
 -        gap_report_add("gxcore", "submit_rejected", "", 0,
 -                       "draw rejected by the gxcore consumer", g_core_rejected);
-+    g_mem1 = static_cast<std::uint8_t*>(ram);
-+    g_mem1_size = ram != nullptr ? size : 0u;
-+    install_frontend_mem1();
++void dol_aurora_measure_screen(void) {
++    frame_rate::g_probe = true;
++}
++
++bool dol_aurora_frames_between(void) {
++    return frame_rate::g_active;
++}
++
++bool dol_aurora_variable_refresh(void) {
++#ifdef __APPLE__
++    float min_hz = 0.f, max_hz = 0.f;
++    int variable = 0, follows = 0;
++    return aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows) && variable != 0;
  #else
 -    (void)0;
-+    (void)ram;
-+    (void)size;
++    return false;
  #endif
  }
  
 -void dol_aurora_flush_gap_report(void) {
 -    flush_gxcore_gap_counters();
--}
--
++int dol_aurora_frame_rate_choices(int* out, int max) {
++    std::vector<int> rates{60};
++    for (const int hz : frame_rate::display_rates())
++        if (std::find(rates.begin(), rates.end(), hz) == rates.end())
++            rates.push_back(hz);
++    if (const int screen = dol_aurora_screen_refresh();
++        screen >= 75 && std::find(rates.begin(), rates.end(), screen) == rates.end())
++        rates.push_back(screen);
++    std::sort(rates.begin(), rates.end());
++    // After 60, not sorted in with the numbers: 0 means "follow the display".
++    if (dol_aurora_variable_refresh()) {
++        const auto at = std::find(rates.begin(), rates.end(), 60);
++        rates.insert(at == rates.end() ? rates.begin() : at + 1, 0);
++    }
++    const int count = std::min(static_cast<int>(rates.size()), max);
++    for (int i = 0; i < count; ++i)
++        out[i] = rates[i];
++    return count;
++}
++
++void dol_aurora_set_audio_buffer_ms(int ms) {
++    g_audio_prebuffer_ms = std::clamp(ms, 20, 500);
++    if (g_audio_max_queue_ms < g_audio_prebuffer_ms + 100)
++        g_audio_max_queue_ms = g_audio_prebuffer_ms + 100;
++}
++
++void dol_aurora_set_guest_mem1(void* ram, uint32_t size) {
++#if GXRUNTIME_HAS_AURORA_RECOMP
++    g_mem1 = static_cast<std::uint8_t*>(ram);
++    g_mem1_size = ram != nullptr ? size : 0u;
++    install_frontend_mem1();
++#else
++    (void)ram;
++    (void)size;
++#endif
+ }
+ 
  void dol_aurora_set_efb_frame_fill(DolAuroraEfbFrameFillFn fn, void* user) {
      g_efb_frame_fill = fn;
      g_efb_frame_fill_user = user;
@@ -2885,7 +2854,42 @@ index d94f811..941ff66 100644
          aurora::gfx::efb_readback::set_continuous(true);
          aurora_request_framebuffer_readback();
      }
-@@ -1169,8 +3442,11 @@ void aurora_backend_present(void) {
+@@ -1162,15 +3435,46 @@ bool aurora_backend_should_quit(void) {
+     return g_should_quit;
+ }
+ 
++extern "C" unsigned long long dol_aurora_pipeline_creations(void);
++
++// ED_HITCH_LOG=1: any present more than 18 ms after the last, with how many
++// render pipelines were built since the previous present. A cold pipeline on
++// that frame explains a one-off dip; a repeated gap on the same frame does not.
++static void log_hitch(double gap_ms) {
++    static const bool on = std::getenv("ED_HITCH_LOG") != nullptr;
++    if (!on)
++        return;
++    static unsigned long long last_pipelines = 0;
++    const unsigned long long now_pipelines = dol_aurora_pipeline_creations();
++    std::fprintf(stderr, "[hitch] present=%llu gap=%.1f ms pipelines=+%llu\n", g_present_count + 1,
++                 gap_ms, now_pipelines - last_pipelines);
++    last_pipelines = now_pipelines;
++}
++
+ void aurora_backend_present(void) {
+     if (!g_initialized)
+         return;
++    {
++        static const double first = [] {
++            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++        }();
++        static double last = first;
++        const double now =
++            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++        const double gap_ms = (now - last) * 1000.0;
++        last = now;
++        if (gap_ms > 18.0)
++            log_hitch(gap_ms);
++    }
+ #if GXRUNTIME_HAS_AURORA_RECOMP
      // gxcore accumulates the frame's draws as their spans complete; the final
      // pending draw is only planned at the frame boundary. Submit it into the
      // still-open Aurora frame before end_frame flushes the command list.
@@ -2898,7 +2902,7 @@ index d94f811..941ff66 100644
      // TEMP DIAG: per-frame gxcore gap-counter deltas so a live
      // goal celebration reveals which skip reason dominates (missing_vcd /
      // "projection never captured" vertex_decode_failures / cull_all_draws vs.
-@@ -1197,12 +3473,21 @@ void aurora_backend_present(void) {
+@@ -1197,12 +3501,21 @@ void aurora_backend_present(void) {
      }
  #endif
      if (g_frame_open) {
@@ -2922,7 +2926,7 @@ index d94f811..941ff66 100644
          const std::uint8_t* rgba = nullptr;
          std::uint32_t w = 0;
          std::uint32_t h = 0;
-@@ -1212,6 +3497,131 @@ void aurora_backend_present(void) {
+@@ -1212,6 +3525,131 @@ void aurora_backend_present(void) {
          }
      }
      ++g_present_count;
@@ -3054,7 +3058,7 @@ index d94f811..941ff66 100644
      if (g_frame_pacing_log &&
          (g_present_count <= 10 || (g_present_count % 60) == 0)) {
          const AuroraStats* stats = aurora_get_stats();
-@@ -1432,6 +3842,7 @@ void aurora_backend_present(void) {
+@@ -1432,6 +3870,7 @@ void aurora_backend_present(void) {
      const unsigned long long present_fifo = g_fifo_bytes;
      g_fifo_bytes = 0;
      poll_events();
@@ -3062,7 +3066,7 @@ index d94f811..941ff66 100644
      if (!g_should_quit) {
          g_frame_open = aurora_begin_frame();
  #if GXRUNTIME_HAS_AURORA_RECOMP
-@@ -1447,6 +3858,13 @@ void aurora_backend_present(void) {
+@@ -1447,6 +3886,13 @@ void aurora_backend_present(void) {
      if (g_graphics_log && present_fifo > 50000ull)
          std::fprintf(stderr, "[gfx] LARGE present=%llu fifo_this_interval=%llu\n",
                       g_present_count, present_fifo);
@@ -3076,7 +3080,7 @@ index d94f811..941ff66 100644
  }
  
  void aurora_backend_mark_gx_begin(void) {
-@@ -1482,7 +3900,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
+@@ -1482,7 +3928,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
          return;
      g_fifo_bytes += size;
  #if GXRUNTIME_HAS_AURORA_RECOMP
@@ -3091,7 +3095,7 @@ index d94f811..941ff66 100644
      // Record AFTER the shadow write so MEM_UPDATEs its resolves emitted
      // precede this GX_WRITE in the trace (replay reads them first), and
      // BEFORE the live-Aurora forwarding below so the pristine value is
-@@ -1673,6 +4097,7 @@ void aurora_backend_set_guest_address_resolver(
+@@ -1673,6 +4125,7 @@ void aurora_backend_set_guest_address_resolver(
              &frontend_resolver, frontend_guest_address_resolver_bridge,
              nullptr);
          g_shadow_frontend.reset(&frontend_resolver);
@@ -3099,7 +3103,7 @@ index d94f811..941ff66 100644
          g_shadow_frontend.set_packet_drain_enabled(g_shadow_frontend_enabled);
          g_shadow_packet_sink.reset();
          // Resolve packet guest addresses to host bytes through the frontend's
-@@ -1737,6 +4162,7 @@ void aurora_backend_set_xfb_black(bool black) {
+@@ -1737,6 +4190,7 @@ void aurora_backend_set_xfb_black(bool black) {
  }
  
  bool aurora_backend_pad_init(void) {
@@ -3107,7 +3111,7 @@ index d94f811..941ff66 100644
      if (PADInit() == FALSE)
          return false;
  
-@@ -1780,6 +4206,7 @@ bool aurora_backend_pad_init(void) {
+@@ -1780,6 +4234,7 @@ bool aurora_backend_pad_init(void) {
  }
  
  u32 aurora_backend_pad_read(DolPadState state[4]) {
@@ -3115,7 +3119,7 @@ index d94f811..941ff66 100644
      PADStatus status[4]{};
      const u32 motor_mask = PADRead(status);
      for (u32 i = 0; i < 4; i++) {
-@@ -1796,22 +4223,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
+@@ -1796,22 +4251,41 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
              .error = status[i].err,
          };
      }
@@ -3157,7 +3161,7 @@ index d94f811..941ff66 100644
      PADSetSpec(spec);
  }
  
-@@ -1836,18 +4282,43 @@ void aurora_backend_audio_set_sample_rate(u32 sample_rate) {
+@@ -1836,18 +4310,43 @@ void aurora_backend_audio_set_sample_rate(u32 sample_rate) {
                       g_audio_sample_rate);
  }
  
@@ -3203,7 +3207,7 @@ index d94f811..941ff66 100644
      while (queued > max_queued_bytes && waited_ms < 20u) {
          g_audio_throttle_count++;
          if (g_audio_queue_log &&
-@@ -1860,11 +4331,56 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1860,11 +4359,56 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                           max_queued_bytes);
          SDL_Delay(1);
          waited_ms++;
@@ -3260,7 +3264,7 @@ index d94f811..941ff66 100644
      if (g_audio_queue_log &&
          (g_audio_push_count <= 16 || (g_audio_push_count % 4000) == 0 ||
           (low_queue && g_audio_push_count - g_audio_low_log_push >= 4000))) {
-@@ -1876,6 +4392,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1876,6 +4420,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                       g_audio_push_count, queued, queued + bytes,
                       g_audio_playing ? 1u : 0u, g_audio_throttle_count);
      }
@@ -3282,7 +3286,7 @@ index d94f811..941ff66 100644
      if (!SDL_PutAudioStreamData(g_audio_stream, samples, bytes))
          std::fprintf(stderr, "[audio] failed to queue samples: %s\n", SDL_GetError());
      else if (!g_audio_playing && queued + bytes >= prebuffer_bytes) {
-@@ -1886,10 +4417,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1886,10 +4445,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
      }
  }
  
@@ -3738,7 +3742,7 @@ index d94f811..941ff66 100644
      const DolPlatformOps ops = {
          .should_quit = aurora_backend_should_quit,
          .present = aurora_backend_present,
-@@ -1918,6 +4894,7 @@ void install_platform_ops() {
+@@ -1918,6 +4922,7 @@ void install_platform_ops() {
          .audio_set_sample_rate = aurora_backend_audio_set_sample_rate,
          .audio_push = aurora_backend_audio_push,
      };
@@ -6221,7 +6225,7 @@ index 7af8fca..4c14e34 100644
      g_requested.store(false, std::memory_order_release);
    else
 diff --git a/graphics/aurora/lib/gfx/gxcore_draw.cpp b/graphics/aurora/lib/gfx/gxcore_draw.cpp
-index 71136b9..c0327a9 100644
+index 71136b9..9f06746 100644
 --- a/graphics/aurora/lib/gfx/gxcore_draw.cpp
 +++ b/graphics/aurora/lib/gfx/gxcore_draw.cpp
 @@ -1,4 +1,11 @@
@@ -6831,7 +6835,7 @@ index 71136b9..c0327a9 100644
    // Mirror the copy-clear color/Z (BP 0x4F-0x51 at this copy) into the gx
    // state GXSetCopyClear would have written: begin_frame's pass-0 EFB clear
    // reads g_gxState.clearColor/clearDepth, and in gxcore mode the live gx
-@@ -635,15 +1040,29 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
+@@ -635,11 +1040,25 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
    const auto fmt = is_xfb ? GX_TF_RGBA8 : static_cast<GXTexFmt>(cmd.format);
    // Dual dims: EFB source rect stays cmd.height; XFB dest height from
    // byte_size/stride (or cmd.xfb_height if gxcore latched it).
@@ -6858,40 +6862,19 @@ index 71136b9..c0327a9 100644
    });
    // U8: half_scale halves destination dims (TextureEncoder box 2:1).
    const uint32_t scaleShift = cmd.half_scale ? 1u : 0u;
--  const uint32_t dstWidth =
-+  uint32_t dstWidth =
-       static_cast<uint32_t>(std::max(srcRect.width >> scaleShift, 1));
-   uint32_t dstHeight =
-       static_cast<uint32_t>(std::max(srcRect.height >> scaleShift, 1));
-@@ -660,8 +1079,25 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
+@@ -660,8 +1079,9 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
        dstHeight = xfb_h;
    }
  
 -  auto it = g_efbCopyTextures.find(cmd.dest_address);
 -  if (it == g_efbCopyTextures.end() || !it->second ||
-+  // ED_EFB_COPY_SCALE=<percent> (testing): resolve copies at a fraction of
-+  // the render scale, to price the blit itself. The picture gets softer when a
-+  // copy is drawn, which is exactly the trade the measurement is about.
-+  {
-+    static const int copyScale = [] {
-+      const char* t = std::getenv("ED_EFB_COPY_SCALE");
-+      return t != nullptr ? std::atoi(t) : 100;
-+    }();
-+    if (copyScale > 0 && copyScale < 100) {
-+      dstWidth = std::max<uint32_t>(1u, static_cast<uint32_t>(
-+                                            static_cast<uint64_t>(dstWidth) * static_cast<uint64_t>(copyScale) / 100u));
-+      dstHeight = std::max<uint32_t>(1u, static_cast<uint32_t>(
-+                                             static_cast<uint64_t>(dstHeight) * static_cast<uint64_t>(copyScale) / 100u));
-+    }
-+  }
-+
 +  auto& copies = is_xfb ? g_xfbCopyTextures : g_efbCopyTextures;
 +  auto it = copies.find(cmd.dest_address);
 +  if (it == copies.end() || !it->second ||
        it->second->size.width != dstWidth || it->second->size.height != dstHeight) {
      TextureHandle handle;
      if (!is_xfb && gfx::tex_copy_conv::needs_conversion(fmt)) {
-@@ -670,7 +1106,7 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
+@@ -670,7 +1090,7 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
        handle = gfx::new_render_texture(dstWidth, dstHeight, GX_TF_RGBA8,
                                         is_xfb ? "GXCore XFB" : "GXCore Copy");
      }
@@ -6900,7 +6883,7 @@ index 71136b9..c0327a9 100644
    }
    if (!it->second) {
      return;
-@@ -709,11 +1145,52 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
+@@ -709,11 +1129,52 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
    // XFB YUYV into guest RAM from this readback on every display copy, so it
    // must stay armed in product runs too (cost: one EFB readback per display
    // copy, ~1-2/frame).
@@ -6954,7 +6937,7 @@ index 71136b9..c0327a9 100644
    gfx::resolve_pass(it->second, srcRect, do_clear && cmd.color_update,
                      do_clear && cmd.alpha_update,
                      do_clear && cmd.depth_update,
-@@ -723,73 +1200,770 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
+@@ -723,73 +1184,770 @@ void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {
                                  static_cast<float>(cmd.clear_a) / 255.f},
                      clearDepthValue, fmt, &filter);
  
@@ -7779,7 +7762,7 @@ index 71136b9..c0327a9 100644
      const float sx = plan.viewport[0];
      const float sy = plan.viewport[1];
      const float sz = plan.viewport[2];
-@@ -799,13 +1973,15 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -799,13 +1957,15 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
      const float width = sx * 2.0f;
      const float height = -sy * 2.0f;
      gx::set_logical_viewport({
@@ -7797,7 +7780,7 @@ index 71136b9..c0327a9 100644
    }
  
    // U4: apply DrawPlan scissor as a logical render-pass scissor. Multi-rect
-@@ -827,7 +2003,7 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -827,7 +1987,7 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
        [&](uint32_t address, uint32_t tsize, uint32_t format, uint32_t width,
            uint32_t height, const void* data, uint32_t available, bool has_tlut,
            uint32_t tlut_address, uint32_t tlut_format, uint32_t tlut_entries,
@@ -7806,7 +7789,7 @@ index 71136b9..c0327a9 100644
      auto efbIt = g_efbCopyTextures.find(address);
      if (efbIt != g_efbCopyTextures.end() && efbIt->second) {
        ++g_textureCacheStats.hits;
-@@ -839,23 +2015,275 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -839,23 +1999,275 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
      const uint32_t size = std::min(tsize, available);
      // Hash the actual source texels (+ TLUT for CI) so a content change under an
      // unchanged guest identity is a distinct cache entry — see TextureKey.
@@ -8089,7 +8072,7 @@ index 71136b9..c0327a9 100644
      // gxcore owns the decode for every format: produce tightly-packed RGBA8 and
      // upload it as a pre-decoded PC texture (no substrate re-conversion).
      std::vector<uint8_t> decoded;
-@@ -868,8 +2296,50 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -868,8 +2280,50 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
      } else {
        decoded = gxc::decode_texture(format, width, height, bytes, size);
      }
@@ -8141,7 +8124,7 @@ index 71136b9..c0327a9 100644
        handle = new_static_texture_2d(
            width, height, 1, GX_TF_RGBA8_PC,
            ArrayRef<uint8_t>{decoded.data(), decoded.size()}, false,
-@@ -892,7 +2362,98 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -892,7 +2346,98 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
    };
  
    BindGroupRef textureBindGroup = 0;
@@ -8240,7 +8223,7 @@ index 71136b9..c0327a9 100644
      if (plan.texmap_mask == 0u) {
        // Single-texmap fast path: primary texture + plan.sampler at binding 0/1.
        if (plan.has_texture) {
-@@ -903,7 +2464,7 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -903,7 +2448,7 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
              plan.tlut_data, plan.tlut_available);
          if (bound) {
            const auto sampler =
@@ -8249,7 +8232,7 @@ index 71136b9..c0327a9 100644
            const std::array entries{
                WGPUBindGroupEntry{.binding = 0,
                                   .textureView =
-@@ -919,6 +2480,7 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -919,6 +2464,7 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
            textureBindGroup = bind_group_ref(descriptor);
          }
        }
@@ -8257,7 +8240,7 @@ index 71136b9..c0327a9 100644
      } else {
        // Multi-texmap: bind each used texmap at 2t (texture) / 2t+1 (sampler),
        // matching the WGSL declarations. Per-texmap PlanSampler from
-@@ -932,12 +2494,15 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -932,12 +2478,15 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
          if ((plan.texmap_mask & (1u << t)) == 0u)
            continue;
          const gxc::PlanTexture& pt = plan.textures[t];
@@ -8274,7 +8257,7 @@ index 71136b9..c0327a9 100644
          if (!bound) {
            complete = false;
            break;
-@@ -945,14 +2510,16 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -945,14 +2494,16 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
          held.push_back(bound);
          const gxc::PlanSampler& ps =
              pt.sampler.valid ? pt.sampler : plan.samplers[t];
@@ -8293,7 +8276,7 @@ index 71136b9..c0327a9 100644
        const WGPUBindGroupDescriptor descriptor{
            .label = {"GXCore Texture Bind Group", WGPU_STRLEN},
            .layout = texture_bind_group_layout(plan.texmap_mask).Get(),
-@@ -960,6 +2527,307 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -960,6 +2511,307 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
            .entries = entries.data(),
        };
        textureBindGroup = bind_group_ref(descriptor);
@@ -8601,7 +8584,7 @@ index 71136b9..c0327a9 100644
      }
    }
  
-@@ -969,31 +2837,19 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -969,31 +2821,19 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
    const auto idxRange = push_indices(
        reinterpret_cast<const uint8_t*>(plan.indices.data()),
        plan.indices.size() * sizeof(uint16_t), 4);
@@ -8637,7 +8620,7 @@ index 71136b9..c0327a9 100644
      });
    };
  
-@@ -1006,6 +2862,8 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
+@@ -1006,6 +2846,8 @@ bool submit_draw_plan(const gxc::DrawPlan& plan) {
      }
    } else {
      issue_draw();
@@ -9625,7 +9608,7 @@ index 0000000..3d12743
 +
 +}  // namespace aurora::webgpu
 diff --git a/graphics/aurora/lib/webgpu/gpu.cpp b/graphics/aurora/lib/webgpu/gpu.cpp
-index 7aff76e..e5da9ba 100644
+index 7aff76e..f484196 100644
 --- a/graphics/aurora/lib/webgpu/gpu.cpp
 +++ b/graphics/aurora/lib/webgpu/gpu.cpp
 @@ -1,21 +1,36 @@
@@ -9675,7 +9658,7 @@ index 7aff76e..e5da9ba 100644
  #endif
  
  namespace aurora::gx {
-@@ -46,20 +64,57 @@ TextureWithSampler g_frameBufferResolved;
+@@ -46,20 +64,65 @@ TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  
  // EFB -> XFB copy pipeline
@@ -9729,12 +9712,20 @@ index 7aff76e..e5da9ba 100644
  static wgpu::SurfaceCapabilities g_surfaceCapabilities;
 +bool g_hdrActive = false;
 +wgpu::TextureFormat g_presentFormat = wgpu::TextureFormat::Undefined;
++
++// Every render pipeline built, ever. A single 20 ms frame in an otherwise 60
++// fps run is usually a pipeline compiled the first time an effect draws, and a
++// count lets the hitch log say so.
++unsigned long long g_pipeline_creations = 0;
++extern "C" unsigned long long dol_aurora_pipeline_creations(void) {
++  return g_pipeline_creations;
++}
 +static bool g_hdrWanted = std::getenv("AURORA_HDR") != nullptr;  // AURORA_HDR=1 (testing)
 +static wgpu::TextureFormat hdr_surface_format() noexcept;
  bool g_hasCoreFeatures = false;
  bool g_bcTexturesSupported = false;
  bool g_astcTexturesSupported = false;
-@@ -197,6 +252,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
+@@ -197,6 +260,11 @@ wgpu::PresentMode best_present_mode(bool vsync) {
      return false;
    };
    if (vsync) {
@@ -9746,7 +9737,7 @@ index 7aff76e..e5da9ba 100644
      if (supports(wgpu::PresentMode::FifoRelaxed)) {
        return wgpu::PresentMode::FifoRelaxed;
      }
-@@ -251,13 +311,16 @@ uint32_t viewport_extent(float value) noexcept {
+@@ -251,13 +319,16 @@ uint32_t viewport_extent(float value) noexcept {
  
  } // namespace
  
@@ -9765,7 +9756,15 @@ index 7aff76e..e5da9ba 100644
    uint32_t sampleCount = 1;
    if (multisampled) {
      sampleCount = g_graphicsConfig.msaaSamples;
-@@ -530,6 +593,221 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+@@ -510,6 +581,7 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
+             },
+         .fragment = &fragmentState,
+     };
++    ++g_pipeline_creations;
+     return g_device.CreateRenderPipeline(&pipelineDescriptor);
+   };
+   g_CopyPipeline = make_copy_pipeline("XFB Copy Pipeline", "fs_opaque", nullptr);
+@@ -530,6 +602,223 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
    };
    g_CopyPremultipliedAlphaPipeline =
        make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
@@ -9845,6 +9844,7 @@ index 7aff76e..e5da9ba 100644
 +      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
 +      .fragment = &pictureFragment,
 +  };
++  ++g_pipeline_creations;
 +  g_PicturePipeline = g_device.CreateRenderPipeline(&picturePipelineDesc);
 +  const PictureGainBlock initial{g_pictureGain.load(std::memory_order_relaxed), {0.f, 0.f, 0.f}};
 +  const wgpu::BufferDescriptor gainBufferDesc{
@@ -9983,11 +9983,20 @@ index 7aff76e..e5da9ba 100644
 +          },
 +      .fragment = &fragmentState,
 +  };
-+  return g_device.CreateRenderPipeline(&pipelineDescriptor);
++  ++g_pipeline_creations;
++    return g_device.CreateRenderPipeline(&pipelineDescriptor);
  }
  
  void create_resample_pipeline() {
-@@ -614,6 +892,21 @@ void create_resample_pipeline() {
+@@ -606,6 +895,7 @@ void create_resample_pipeline() {
+           },
+       .fragment = &fragmentState,
+   };
++  ++g_pipeline_creations;
+   g_ResamplePipeline = g_device.CreateRenderPipeline(&pipelineDescriptor);
+ 
+   const wgpu::BufferDescriptor uniformBufferDescriptor{
+@@ -614,6 +904,21 @@ void create_resample_pipeline() {
        .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
    };
    g_ResampleUniformBuffer = g_device.CreateBuffer(&uniformBufferDescriptor);
@@ -10009,7 +10018,7 @@ index 7aff76e..e5da9ba 100644
  }
  
  wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
-@@ -635,6 +928,140 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
+@@ -635,6 +940,140 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
    return g_device.CreateBindGroup(&bindGroupDescriptor);
  }
  
@@ -10150,7 +10159,7 @@ index 7aff76e..e5da9ba 100644
  const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport) {
    const auto& source = present_source();
    const uint32_t width = viewport_extent(viewport.width);
-@@ -644,11 +1071,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
+@@ -644,11 +1083,33 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
      g_resampledFrameBuffer = create_render_texture(width, height, false);
    }
  
@@ -10185,7 +10194,7 @@ index 7aff76e..e5da9ba 100644
    ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
    g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
  
-@@ -764,6 +1213,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -764,6 +1225,29 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
      dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;
      dawnInstanceDescriptor.backendValidationLevel = dawn::native::BackendValidationLevel::Disabled;
      dawnInstanceDescriptor.SetLoggingCallback(wgpu_log);
@@ -10215,7 +10224,7 @@ index 7aff76e..e5da9ba 100644
  #ifdef TRACY_ENABLE
      dawnInstanceDescriptor.platform = tracy_dawn_platform();
  #endif
-@@ -916,6 +1388,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -916,6 +1400,12 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
          }
          requiredFeatures.push_back(feature);
        }
@@ -10228,7 +10237,7 @@ index 7aff76e..e5da9ba 100644
        if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
          // Dawn devices are not thread-safe by default, and Aurora touches the
          // device from the app thread (plane_capture / efb_readback buffer
-@@ -932,6 +1410,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -932,6 +1422,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        if (feature == wgpu::FeatureName::TimestampQuery) {
          requiredFeatures.push_back(feature);
        }
@@ -10240,7 +10249,7 @@ index 7aff76e..e5da9ba 100644
  #endif
      }
      // Stash for GraphicsConfig fill after device create (device request below).
-@@ -1043,6 +1526,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1043,6 +1538,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    auto presentMode = best_present_mode(g_config.vsync);
    Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
             magic_enum::enum_name(presentMode));
@@ -10251,7 +10260,7 @@ index 7aff76e..e5da9ba 100644
    const auto size = window::get_window_size();
    // Prefer device.HasFeature after successful request (adapter advertised + device accepted).
    const bool dualSrc =
-@@ -1051,7 +1538,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1051,7 +1550,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        .surfaceConfiguration =
            wgpu::SurfaceConfiguration{
                .format = surfaceFormat,
@@ -10264,7 +10273,7 @@ index 7aff76e..e5da9ba 100644
                .width = size.native_fb_width,
                .height = size.native_fb_height,
                .presentMode = presentMode,
-@@ -1073,6 +1564,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1073,6 +1576,31 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
    return true;
  }
  
@@ -10296,7 +10305,7 @@ index 7aff76e..e5da9ba 100644
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
-@@ -1081,8 +1597,18 @@ void shutdown() {
+@@ -1081,8 +1609,18 @@ void shutdown() {
    g_CopyPipeline = {};
    g_CopyPremultipliedAlphaPipeline = {};
    g_CopyBindGroup = {};
@@ -10315,7 +10324,7 @@ index 7aff76e..e5da9ba 100644
    g_ResampleUniformBuffer = {};
    g_resampledFrameBuffer = {};
    g_frameBuffer = {};
-@@ -1123,9 +1649,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1123,9 +1661,19 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
    surfaceConfiguration.device = g_device;
@@ -10335,7 +10344,7 @@ index 7aff76e..e5da9ba 100644
    }
    g_frameBuffer = create_render_texture(width, height, true);
    g_frameBufferResolved = create_render_texture(width, height, false);
-@@ -1133,6 +1669,97 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1133,6 +1681,97 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
    g_CopyBindGroup = create_copy_bind_group(present_source());
  }
  
