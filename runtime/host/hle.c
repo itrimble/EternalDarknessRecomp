@@ -1170,6 +1170,16 @@ unsigned long long g_dvd_bytes_count;
 unsigned long long dol_dvd_reads(void) { return g_dvd_reads_count; }
 unsigned long long dol_dvd_bytes(void) { return g_dvd_bytes_count; }
 
+// Time inside the disc reader, for the hitch log: bytes are cheap, overhead
+// per call is not.
+static unsigned long long g_dvd_ns_count;
+unsigned long long dol_dvd_ns(void) { return g_dvd_ns_count; }
+static unsigned long long dvd_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;
+}
+
 static void hle_DVDReadAsyncPrio(CPUState* cpu) {
     u32 fi = hle_arg_u32(cpu, 0);
     u32 addr = hle_arg_u32(cpu, 1);
@@ -1190,7 +1200,11 @@ static void hle_DVDReadAsyncPrio(CPUState* cpu) {
                 fi, start, offset, length, mem_read32(cpu, fi + DVD_FI_STARTADDR + 4u), addr,
                 callback, cpu->lr, (unsigned long long)(cpu->timebase / 675000ull));
     watch_host_write(cpu, "DVDReadAsyncPrio", addr, length);
-    dvd_read_to_guest(cpu, addr, start + offset, length);
+    {
+        const unsigned long long t0 = dvd_now_ns();
+        dvd_read_to_guest(cpu, addr, start + offset, length);
+        g_dvd_ns_count += dvd_now_ns() - t0;
+    }
     mem_write32(cpu, fi + DVD_FI_CALLBACK, callback);
     dvd_complete(cpu, fi, callback, (s32)length, length);
     hle_set_u32(cpu, 1);  // TRUE (queued)
@@ -1209,7 +1223,11 @@ static void hle_DVDReadPrio(CPUState* cpu) {
                 addr, length, mem_read32(cpu, fi + DVD_FI_STARTADDR) + offset,
                 cpu->lr);
     watch_host_write(cpu, "DVDReadPrio", addr, length);
-    dvd_read_to_guest(cpu, addr, mem_read32(cpu, fi + DVD_FI_STARTADDR) + offset, length);
+    {
+        const unsigned long long t0 = dvd_now_ns();
+        dvd_read_to_guest(cpu, addr, mem_read32(cpu, fi + DVD_FI_STARTADDR) + offset, length);
+        g_dvd_ns_count += dvd_now_ns() - t0;
+    }
     dvd_complete(cpu, fi, 0, 0, length);
     hle_set_u32(cpu, length);
 }
