@@ -1163,6 +1163,13 @@ static void dvd_complete(CPUState* cpu, u32 block, u32 callback, s32 result,
     queue_guest_callback_after(cpu, callback, result, (s32)block);
 }
 
+// Per-frame counters for the hitch log (ED_HITCH_LOG): a 400 ms stall on the
+// guest thread is nearly always disc I/O, not the renderer.
+unsigned long long g_dvd_reads_count;
+unsigned long long g_dvd_bytes_count;
+unsigned long long dol_dvd_reads(void) { return g_dvd_reads_count; }
+unsigned long long dol_dvd_bytes(void) { return g_dvd_bytes_count; }
+
 static void hle_DVDReadAsyncPrio(CPUState* cpu) {
     u32 fi = hle_arg_u32(cpu, 0);
     u32 addr = hle_arg_u32(cpu, 1);
@@ -1175,6 +1182,8 @@ static void hle_DVDReadAsyncPrio(CPUState* cpu) {
     // own reads say it is playing (it is shown as video, and can fast-forward).
     if (g_movie_file == 0u && dvd_in_directory("/fmv", start))
         g_movie_file = fi;
+    ++g_dvd_reads_count;
+    g_dvd_bytes_count += length;
     if (g_dvd_log)
         fprintf(stderr, "[dvd] read fi=0x%08X disc=0x%08X+0x%X len=0x%X (file 0x%X) addr=0x%08X "
                         "cb=0x%08X lr=0x%08X frame=%llu\n",
@@ -1193,6 +1202,8 @@ static void hle_DVDReadPrio(CPUState* cpu) {
     u32 addr = hle_arg_u32(cpu, 1);
     u32 length = hle_arg_u32(cpu, 2);
     u32 offset = hle_arg_u32(cpu, 3);
+    ++g_dvd_reads_count;
+    g_dvd_bytes_count += length;
     if (g_hle_log)
         fprintf(stderr, "[dvd] readprio addr=0x%08X len=%u disc=0x%08X lr=0x%08X\n",
                 addr, length, mem_read32(cpu, fi + DVD_FI_STARTADDR) + offset,
