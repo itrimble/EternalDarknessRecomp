@@ -3607,6 +3607,7 @@ static s32 g_scene_flag_offset;
 static bool sda_ready(const CPUState* cpu);
 static void hold_stats(CPUState* cpu);
 static void apply_debug_views(CPUState* cpu);
+static void apply_jump_to_game(CPUState* cpu);
 static void spawn_requested(CPUState* cpu);
 
 // Whether a cutscene plays (as the fast-forward prompt has it): set at each pad
@@ -3632,6 +3633,7 @@ static void hle_PADRead(CPUState* cpu) {
     controls_note_frame(cpu->timebase / 675000ull);
     hold_stats(cpu);
     apply_debug_views(cpu);
+    apply_jump_to_game(cpu);
     spawn_requested(cpu);
     u32 motor_mask = dol_platform_pad_read(state);
     if (camera_pad_buttons(cpu, state[0].button))
@@ -6934,6 +6936,53 @@ static void apply_debug_views(CPUState* cpu) {
 
 // The meter's draw (PAL): lwz r0, -24648(r13) (0x8061F3D8 with r13 at
 // 0x80625420); cmpwi r0, 0; beq; bl draw.
+// PAL GEDP01's profile and menu globals. Gecko codes for this game write
+// these as data (the unlocks are not instruction patches), so a host write is
+// enough: 0x80308A88 carries the three Ancient completion bits in its high
+// byte, 0x80308A8C the unlocked chapter/extra mask, 0x8030914C the Jump to
+// Game list length, and 0x80309162 the byte naming the open menu screen.
+#define GEDP01_EXTRAS_FLAGS 0x80308A88u
+#define GEDP01_EXTRAS_MASK 0x80308A8Cu
+#define GEDP01_JUMP_COUNT 0x8030914Cu
+#define GEDP01_JUMP_MENU_STATE 0x80309162u
+
+static bool g_jump_to_game_unlock;
+static bool g_jump_to_game_extra;
+
+// OR rather than assign: neighbouring bits in those words are other profile
+// flags, and the card save writes the words back as they stand.
+static void apply_jump_to_game(CPUState* cpu) {
+    if (!g_debug_flags_found || !sda_ready(cpu))
+        return;
+    if (g_jump_to_game_unlock) {
+        const u32 flags = mem_read32(cpu, GEDP01_EXTRAS_FLAGS);
+        if ((flags & 0x0E000000u) != 0x0E000000u)
+            mem_write32(cpu, GEDP01_EXTRAS_FLAGS, flags | 0x0E000000u);
+        const u32 mask = mem_read32(cpu, GEDP01_EXTRAS_MASK);
+        if ((mask & 0x3FFF3FFFu) != 0x3FFF3FFFu)
+            mem_write32(cpu, GEDP01_EXTRAS_MASK, mask | 0x3FFF3FFFu);
+    }
+    if (g_jump_to_game_extra && mem_read8(cpu, GEDP01_JUMP_MENU_STATE) == 0x09u) {
+        if (mem_read32(cpu, GEDP01_JUMP_COUNT) != 0x00000018u)
+            mem_write32(cpu, GEDP01_JUMP_COUNT, 0x00000018u);
+    }
+}
+
+bool hle_jump_to_game_available(void) { return g_debug_flags_found; }
+bool hle_jump_to_game_unlock(void) { return g_jump_to_game_unlock; }
+void hle_set_jump_to_game_unlock(bool on) {
+    if (on != g_jump_to_game_unlock)
+        fprintf(stderr, "[debug] jump to game unlock %s\n", on ? "on" : "off");
+    g_jump_to_game_unlock = on && g_debug_flags_found;
+}
+
+bool hle_jump_to_game_extra(void) { return g_jump_to_game_extra; }
+void hle_set_jump_to_game_extra(bool on) {
+    if (on != g_jump_to_game_extra)
+        fprintf(stderr, "[debug] jump to game extra levels %s\n", on ? "on" : "off");
+    g_jump_to_game_extra = on && g_debug_flags_found;
+}
+
 static void find_debug_views(CPUState* cpu) {
     if (strcmp(ED_GAME_ID, "GEDP01") != 0 || mem_read32(cpu, 0x80028314u) != 0x800D9FB8u ||
         mem_read32(cpu, 0x80028318u) != 0x2C000000u || (mem_read32(cpu, 0x80028320u) & 0xFC000003u) != 0x48000001u) {
@@ -6941,6 +6990,10 @@ static void find_debug_views(CPUState* cpu) {
         return;
     }
     g_debug_flags_found = true;
+    if (getenv("ED_UNLOCK_JUMP_TO_GAME") != NULL)
+        g_jump_to_game_unlock = true;
+    if (getenv("ED_JUMP_TO_GAME_EXTRA") != NULL)
+        g_jump_to_game_extra = true;
 }
 
 bool hle_debug_views_available(void) { return g_debug_flags_found; }

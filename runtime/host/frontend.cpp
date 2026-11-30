@@ -92,6 +92,11 @@ uint32_t hle_player_light(void);
 bool hle_player_light_available(void);
 bool hle_spawn_available(void);
 void hle_spawn(int type);
+bool hle_jump_to_game_available(void);
+bool hle_jump_to_game_unlock(void);
+void hle_set_jump_to_game_unlock(bool on);
+bool hle_jump_to_game_extra(void);
+void hle_set_jump_to_game_extra(bool on);
 int hle_area_creatures(int* types, int* counts, int max);
 bool controls_take_debug_request(void);
 bool hle_insanity_available(void);
@@ -1513,6 +1518,24 @@ void build_debug() {
         g_close = true;
     };
     g_rows.push_back(spawn);
+
+    // The game hides its chapter select behind two completed playthroughs; the
+    // unlock is a data word in guest RAM, so the row is a host toggle.
+    Row jump{"Unlock Jump to Game", on_off(hle_jump_to_game_unlock())};
+    jump.enabled = hle_jump_to_game_available();
+    jump.note = jump.enabled
+                    ? "Adds Jump to Game (pick any of the 12 chapters) and Credits to the title menu."
+                    : kNotFound;
+    jump.change = [](int) { hle_set_jump_to_game_unlock(!hle_jump_to_game_unlock()); };
+    g_rows.push_back(jump);
+
+    Row jump_extra{"Extra Jump to Game levels", on_off(hle_jump_to_game_extra())};
+    jump_extra.enabled = hle_jump_to_game_available();
+    jump_extra.note = jump_extra.enabled
+                          ? "Stretches the Jump to Game list to 24 entries while that screen is open."
+                          : kNotFound;
+    jump_extra.change = [](int) { hle_set_jump_to_game_extra(!hle_jump_to_game_extra()); };
+    g_rows.push_back(jump_extra);
 
     Row resume{"Resume"};
     resume.gap = true;
