@@ -6987,11 +6987,46 @@ static bool g_menu_log;
 
 unsigned ed_menu_state(void) { return g_menu_state; }
 
+// ED_MEM_LOG=0x80309100,64 (testing): print a byte range whenever it changes,
+// so a menu cursor can be found by moving it once and watching which byte
+// follows. At most 200 lines, then it stops talking.
+#define ED_MEM_LOG_MAX 200
+static u32 g_mem_log_addr;
+static u32 g_mem_log_len;
+static u8 g_mem_log_prev[256];
+static unsigned g_mem_log_lines;
+
+static void mem_log_sample(CPUState* cpu, u64 frame) {
+    if (g_mem_log_len == 0 || g_mem_log_lines >= ED_MEM_LOG_MAX)
+        return;
+    for (u32 i = 0; i < g_mem_log_len; i++) {
+        const u8 now = mem_read8(cpu, g_mem_log_addr + i);
+        if (now == g_mem_log_prev[i])
+            continue;
+        g_mem_log_prev[i] = now;
+        if (g_mem_log_lines++ < ED_MEM_LOG_MAX)
+            fprintf(stderr, "[mem] frame %llu +%u = %u\n", (unsigned long long)frame, i, (unsigned)now);
+    }
+}
+
+static void mem_log_init(void) {
+    const char* text = getenv("ED_MEM_LOG");
+    if (text == NULL)
+        return;
+    unsigned addr = 0, len = 0;
+    if (sscanf(text, "%x,%u", &addr, &len) == 2 && len > 0 && len <= sizeof g_mem_log_prev) {
+        g_mem_log_addr = addr;
+        g_mem_log_len = len;
+        fprintf(stderr, "[mem] watching 0x%08X..0x%08X\n", addr, addr + len - 1);
+    }
+}
+
 // OR rather than assign: neighbouring bits in those words are other profile
 // flags, and the card save writes the words back as they stand.
 static void apply_jump_to_game(CPUState* cpu) {
     if (!g_debug_flags_found || !sda_ready(cpu))
         return;
+    mem_log_sample(cpu, cpu->timebase / 675000ull);
     const u8 screen = mem_read8(cpu, GEDP01_JUMP_MENU_STATE);
     if (screen != g_menu_state) {
         g_menu_state = screen;
@@ -7040,6 +7075,7 @@ static void find_debug_views(CPUState* cpu) {
     if (getenv("ED_JUMP_TO_GAME_EXTRA") != NULL)
         g_jump_to_game_extra = true;
     g_menu_log = getenv("ED_MENU_LOG") != NULL;
+    mem_log_init();
 }
 
 bool hle_debug_views_available(void) { return g_debug_flags_found; }
