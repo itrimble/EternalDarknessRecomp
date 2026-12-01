@@ -132,6 +132,14 @@ void controls_set_movie(bool movie);
 void controls_set_cast_alignment(int alignment);
 // The guest frame (timebase / 675000) of this pad read, for ED_PAD_SCRIPT.
 void controls_note_frame(unsigned long long frame);
+// Anchor ED_PAD_SCRIPT's frame numbers to now: a state load restores the guest
+// timebase to a large value, so a script written for frames 0..N would never
+// fire. Anchoring at the load makes script frames count from the load.
+void controls_script_anchor(void);
+// Set the script's frame base explicitly: after a state load the guest
+// timebase is the saved one, so this is frames = timebase / 675000 after the
+// restore.
+void controls_script_base(unsigned long long frame);
 // Input recording, for replaying a stretch of play on another machine
 // (quickstate.c starts it once its save of the moment is written): every pad
 // read from here on goes to path as the game got it, with the camera's stick,

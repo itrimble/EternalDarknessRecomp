@@ -767,6 +767,9 @@ static bool load_state(CPUState* cpu, const char* path) {
     dol_aurora_state_loaded();
 #endif
     free(file);
+    // Scripted input counts from the load: the restore leaves the guest
+    // timebase at the saved value, so the base is that frame, not ours.
+    controls_script_base(cpu->timebase / 675000ull);
     fprintf(stderr, "[quick] loaded %s (block %llu, pc=0x%08X, %.0f ms)\n",
             path, g_blocks, cpu->pc, now_ms() - start);
     return true;

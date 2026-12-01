@@ -298,10 +298,15 @@ void attach_virtual_pad() {
                  g_virtual != nullptr ? "" : " (could not attach)");
 }
 
+std::atomic<unsigned long long> g_script_base{0};
+
 void drive_virtual_pad() {
     if (g_virtual == nullptr)
         return;
-    const unsigned long long frame = g_frame.load(std::memory_order_relaxed);
+    const unsigned long long now = g_frame.load(std::memory_order_relaxed);
+    const unsigned long long base = g_script_base.load(std::memory_order_relaxed);
+    // A load can leave the base past the clock for a frame; never wrap.
+    const unsigned long long frame = now >= base ? now - base : 0ull;
     bool down[kNativeCount + 8] = {};
     for (const ScriptedInput& press : g_script)
         if (frame >= press.start && frame < press.end)
@@ -1710,6 +1715,17 @@ extern "C" void controls_init(void) {
 
 extern "C" void controls_note_frame(unsigned long long frame) {
     controls::g_frame.store(frame, std::memory_order_relaxed);
+}
+
+extern "C" void controls_script_base(unsigned long long frame) {
+    controls::g_script_base.store(frame, std::memory_order_relaxed);
+}
+
+extern "C" void controls_script_anchor(void) {
+    // A state load restores the guest timebase to a large value; the script's
+    // frames then have to count from here, not from the boot.
+    controls::g_script_base.store(controls::g_frame.load(std::memory_order_relaxed),
+                                  std::memory_order_relaxed);
 }
 
 extern "C" void controls_record_start(const char* path) {
