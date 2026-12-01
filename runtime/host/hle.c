@@ -6979,11 +6979,26 @@ static void apply_debug_views(CPUState* cpu) {
 static bool g_jump_to_game_unlock;
 static bool g_jump_to_game_extra;
 
+// The screen the game's own menus are on, refreshed every frame so the pad
+// script can wait for a screen instead of guessing a frame. ED_MENU_LOG=1
+// prints every change, which is how the map below was learned.
+static u8 g_menu_state;
+static bool g_menu_log;
+
+unsigned ed_menu_state(void) { return g_menu_state; }
+
 // OR rather than assign: neighbouring bits in those words are other profile
 // flags, and the card save writes the words back as they stand.
 static void apply_jump_to_game(CPUState* cpu) {
     if (!g_debug_flags_found || !sda_ready(cpu))
         return;
+    const u8 screen = mem_read8(cpu, GEDP01_JUMP_MENU_STATE);
+    if (screen != g_menu_state) {
+        g_menu_state = screen;
+        if (g_menu_log)
+            fprintf(stderr, "[menu] frame %llu screen %u\n",
+                    (unsigned long long)(cpu->timebase / 675000ull), (unsigned)screen);
+    }
     if (g_jump_to_game_unlock) {
         const u32 flags = mem_read32(cpu, GEDP01_EXTRAS_FLAGS);
         if ((flags & 0x0E000000u) != 0x0E000000u)
@@ -7024,6 +7039,7 @@ static void find_debug_views(CPUState* cpu) {
         g_jump_to_game_unlock = true;
     if (getenv("ED_JUMP_TO_GAME_EXTRA") != NULL)
         g_jump_to_game_extra = true;
+    g_menu_log = getenv("ED_MENU_LOG") != NULL;
 }
 
 bool hle_debug_views_available(void) { return g_debug_flags_found; }

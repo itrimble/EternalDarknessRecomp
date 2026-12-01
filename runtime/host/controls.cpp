@@ -229,9 +229,20 @@ int native_from_id(const std::string& id);
 // controller, or a DualSense with ED_PAD_BRAND=ps.
 // The sticks too: lup, ldown, lleft, lright, rup, rdown, rleft, rright push
 // one all the way.
+// A press can wait for the game instead of a frame: `when:<screen>,<button>,<frames>`
+// fires once, for that many frames, the first time the game's menu byte equals
+// <screen>. Frame numbers cannot do this — the memory-card screen arrives a
+// second or two earlier or later on every launch — but the byte can.
+extern "C" unsigned ed_menu_state(void);
+
 struct ScriptedInput {
     unsigned long long start, end;
     int input;  // a native input, or kNativeCount + one of kStickIds
+    bool conditional = false;
+    unsigned char screen = 0;
+    unsigned long long delay = 0;  // frames to wait after the condition holds
+    unsigned long long armed = 0;  // frame the condition first came true
+    bool fired = false;
 };
 const char* const kStickIds[8] = {"lup", "ldown", "lleft", "lright", "rup", "rdown", "rleft", "rright"};
 
@@ -262,9 +273,25 @@ void attach_virtual_pad() {
         pos = end + 1;
         unsigned long long start = 0, stop = 0;
         char id[16] = {};
-        if (std::sscanf(item.c_str(), "%llu,%llu,%15s", &start, &stop, id) == 3 &&
-            script_input(id) != kNone)
+        unsigned screen = 0;
+        unsigned long long delay = 0;
+        if (std::sscanf(item.c_str(), "when:%u,%15[^,],%llu+%llu", &screen, id, &stop, &delay) == 4 &&
+            script_input(id) != kNone) {
+            ScriptedInput press{0, stop, script_input(id)};
+            press.conditional = true;
+            press.screen = static_cast<unsigned char>(screen);
+            press.delay = delay;
+            g_script.push_back(press);
+        } else if (std::sscanf(item.c_str(), "when:%u,%15[^,],%llu", &screen, id, &stop) == 3 &&
+                   script_input(id) != kNone) {
+            ScriptedInput press{0, stop, script_input(id)};
+            press.conditional = true;
+            press.screen = static_cast<unsigned char>(screen);
+            g_script.push_back(press);
+        } else if (std::sscanf(item.c_str(), "%llu,%llu,%15s", &start, &stop, id) == 3 &&
+                   script_input(id) != kNone) {
             g_script.push_back({start, stop, script_input(id)});
+        }
     }
     const char* brand = std::getenv("ED_PAD_BRAND");
     const bool ps4 = brand != nullptr && std::strcmp(brand, "ps4") == 0;
@@ -308,9 +335,20 @@ void drive_virtual_pad() {
     // A load can leave the base past the clock for a frame; never wrap.
     const unsigned long long frame = now >= base ? now - base : 0ull;
     bool down[kNativeCount + 8] = {};
-    for (const ScriptedInput& press : g_script)
+    for (ScriptedInput& press : g_script) {
+        if (press.conditional) {
+            if (!press.fired && ed_menu_state() == press.screen) {
+                press.fired = true;
+                press.armed = frame;
+            }
+            if (press.fired && frame >= press.armed + press.delay &&
+                frame < press.armed + press.delay + (press.end - press.start))
+                down[press.input] = true;
+            continue;
+        }
         if (frame >= press.start && frame < press.end)
             down[press.input] = true;
+    }
     static const SDL_GamepadAxis kAxes[4] = {SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_LEFTX,
                                              SDL_GAMEPAD_AXIS_RIGHTY, SDL_GAMEPAD_AXIS_RIGHTX};
     for (int a = 0; a < 4; a++) {
