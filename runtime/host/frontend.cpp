@@ -501,7 +501,7 @@ void build_launcher() {
     g_rows.push_back(fresh);
 
     if (newest != 0) {
-        Row load{"Load game"};
+        Row load{"Load state"};
         load.enabled = disc_playable();
         load.note = "Choose one of your save slots.";
         load.activate = [] {
@@ -1252,10 +1252,10 @@ void build_in_game() {
 
     // An insanity effect may show them wiped (insanity::slots_hidden).
     const auto shown = [](int slot) { return slot_used(slot) && !insanity::slots_hidden(); };
-    Row save{"Save game", "\u2039 Slot " + std::to_string(g_slot) +
+    Row save{"Save state", "\u2039 Slot " + std::to_string(g_slot) +
                               (shown(g_slot) ? " \u00b7 used \u203a" : " \u00b7 empty \u203a")};
     save.gap = true;
-    save.note = "Saves everything, exactly where you are.";
+    save.note = "A save state: everything, exactly where you are. It is not the game's own memory card.";
     save.change = [](int dir) { g_slot = (g_slot - 1 + dir + 4) % 4 + 1; };
     save.activate = [] {
         quickstate_request_save(slot_path(g_slot).c_str());
@@ -1263,7 +1263,7 @@ void build_in_game() {
     };
     g_rows.push_back(save);
 
-    Row load{"Load game", "\u2039 Slot " + std::to_string(g_slot) +
+    Row load{"Load state", "\u2039 Slot " + std::to_string(g_slot) +
                               (shown(g_slot) ? " \u203a" : " \u00b7 empty \u203a")};
     load.enabled = shown(g_slot);
     load.browse = true;
