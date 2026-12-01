@@ -240,11 +240,17 @@ void quickstate_init(void) {
     // "my save vanished" report can be answered from the log instead of guessed:
     // launched from another folder, the game writes its states there instead.
     {
-        char resolved[QS_PATH_MAX];
-        if (realpath(g_path, resolved) != NULL)
+        // realpath writes up to PATH_MAX: giving it a QS_PATH_MAX buffer aborts
+        // the game under _FORTIFY_SOURCE (it did, on the Deck). Let it allocate.
+        char* resolved = realpath(g_path, NULL);
+        if (resolved != NULL) {
             fprintf(stderr, "[quick] states: %s\n", resolved);
-        else if (getcwd(resolved, sizeof resolved) != NULL)
-            fprintf(stderr, "[quick] states: %s/%s (not created yet)\n", resolved, g_path);
+            free(resolved);
+        } else {
+            char cwd[QS_PATH_MAX];
+            if (getcwd(cwd, sizeof cwd) != NULL)
+                fprintf(stderr, "[quick] states: %s/%s (not created yet)\n", cwd, g_path);
+        }
     }
     g_queue_count = 0;
     g_quickstate_pending = 0;
