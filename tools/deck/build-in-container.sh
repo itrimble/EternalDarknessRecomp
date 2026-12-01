@@ -48,9 +48,13 @@ $RUNTIME exec "$NAME" sh -c 'ninja -C /b -j 32 EternalDarkness'
 echo "== collect"
 mkdir -p "$OUT/lib"
 cp "$ROOT/build/deck-build/EternalDarkness" "$OUT/"
-for so in librmlui.so librmlui_debugger.so; do
-    [ -f "$ROOT/build/deck-build/$so" ] && cp "$ROOT/build/deck-build/$so" "$OUT/lib/"
-done
+# Every library the binary resolves inside the container's build tree: the
+# project's own RmlUi, and the fetched dependencies (fmt, abseil) which SteamOS
+# does not carry. System libraries are left to the host.
+rm -rf "$ROOT/build/deck-build/outlib"
+mkdir -p "$ROOT/build/deck-build/outlib"
+$RUNTIME exec "$NAME" sh -c 'ldd /b/EternalDarkness | awk "\$2==\"=>\" {print \$3}" | grep "^/b/" | while read l; do cp -L "$l" /b/outlib/; done'
+cp -L "$ROOT/build/deck-build/outlib/"*.so* "$OUT/lib/" 2>/dev/null || true
 printf 'Run with: LD_LIBRARY_PATH=$PWD/lib ./EternalDarkness main.dol --iso <disc> --card <card> --no-launcher\nPlay it in Game Mode on a Deck; Desktop Mode throttles an unfocused window to 20 fps.\n' > "$OUT/RUN.txt"
 echo "== done: $OUT"
 $RUNTIME exec "$NAME" sh -c 'ldd --version | head -1'
