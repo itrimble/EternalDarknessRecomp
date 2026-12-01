@@ -7009,7 +7009,52 @@ static void mem_log_sample(CPUState* cpu, u64 frame) {
     }
 }
 
+// ED_MEM_SNAP=0x80309100,64,120,520 (testing): dump a byte range at offsets
+// from the moment the title menu appears, so two dumps can be diffed to find a
+// row cursor. Timers drift every frame; a cursor byte is the one that changed
+// between the two dumps and is small.
+static u32 g_snap_addr;
+static u32 g_snap_len;
+static unsigned g_snap_offsets[4];
+static unsigned g_snap_count;
+static bool g_snap_done[4];
+static u64 g_menu_since;
+
+static void mem_snap_init(void) {
+    const char* text = getenv("ED_MEM_SNAP");
+    if (text == NULL)
+        return;
+    unsigned addr = 0, len = 0, interval = 0, count = 0;
+    if (sscanf(text, "%x,%u,%u,%u", &addr, &len, &interval, &count) != 4)
+        return;
+    if (len == 0 || len > 256 || interval == 0 || count == 0)
+        return;
+    if (count > 4)
+        count = 4;
+    g_snap_addr = addr;
+    g_snap_len = len;
+    for (unsigned i = 0; i < count; i++)
+        g_snap_offsets[i] = interval * (i + 1u);
+    g_snap_count = count;
+}
+
+static void mem_snap_check(CPUState* cpu, u64 frame, bool on_menu) {
+    if (g_snap_count == 0 || !on_menu)
+        return;
+    if (g_menu_since == 0)
+        g_menu_since = frame;
+    for (unsigned i = 0; i < g_snap_count; i++) {
+        if (g_snap_done[i] || frame < g_menu_since + g_snap_offsets[i])
+            continue;
+        g_snap_done[i] = true;
+        fprintf(stderr, "[snap] at +%u frames\n", g_snap_offsets[i]);
+        for (u32 b = 0; b < g_snap_len; b++)
+            fprintf(stderr, "[snap] %u %u\n", b, (unsigned)mem_read8(cpu, g_snap_addr + b));
+    }
+}
+
 static void mem_log_init(void) {
+    mem_snap_init();
     const char* text = getenv("ED_MEM_LOG");
     if (text == NULL)
         return;
@@ -7028,6 +7073,7 @@ static void apply_jump_to_game(CPUState* cpu) {
         return;
     mem_log_sample(cpu, cpu->timebase / 675000ull);
     const u8 screen = mem_read8(cpu, GEDP01_JUMP_MENU_STATE);
+    mem_snap_check(cpu, cpu->timebase / 675000ull, screen == 7u);
     if (screen != g_menu_state) {
         g_menu_state = screen;
         if (g_menu_log)
