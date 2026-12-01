@@ -182,7 +182,15 @@ public:
             break;
         case KI_ESCAPE:
             g_key_pressed[kBack] = true;
-            g_key_pressed[kMenu] = true;
+            // Steam's Desktop Mode layout sends Escape for the pad's B, and
+            // Escape here also presses the overlay's menu button: pressing B
+            // opened the pause menu from inside the game's own Tome. With a
+            // controller connected only the pad's button opens it.
+            {
+                static const bool keys_with_pad = std::getenv("ED_KEYS_WITH_PAD") != nullptr;
+                if (keys_with_pad || !controls::pad_connected())
+                    g_key_pressed[kMenu] = true;
+            }
             break;
         case KI_BACK: case KI_K: g_key_pressed[kBack] = true; break;
         default: break;
@@ -3469,7 +3477,11 @@ extern "C" void frontend_frame(void) {
     static const bool keys_with_pad = std::getenv("ED_KEYS_WITH_PAD") != nullptr;
     const bool overlay_key = keys_with_pad || !controls::pad_connected();
     const bool menu_held = overlay_key && key(SDL_SCANCODE_ESCAPE);
-    const bool press = (menu_held && !menu_was_held) || g_key_pressed[kMenu] || back_tap;
+    const bool press = (menu_held && !menu_was_held) ||
+                       (overlay_key && g_key_pressed[kMenu]) || back_tap;
+    if (press)
+        std::fprintf(stderr, "[frontend] pause opened (%s)\n",
+                     (menu_held && !menu_was_held) ? "Escape key" : "the pad's button");
     menu_was_held = menu_held;
     std::fill(std::begin(g_key_pressed), std::end(g_key_pressed), false);
     static Uint64 test_open_at = 0, test_hold = 0, test_every = 0;
