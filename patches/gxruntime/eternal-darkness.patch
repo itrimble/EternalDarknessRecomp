@@ -1,5 +1,5 @@
 diff --git a/backends/aurora/aurora_backend.cpp b/backends/aurora/aurora_backend.cpp
-index d94f811..dd4d45d 100644
+index d94f811..6b7151b 100644
 --- a/backends/aurora/aurora_backend.cpp
 +++ b/backends/aurora/aurora_backend.cpp
 @@ -11,6 +11,10 @@
@@ -714,7 +714,7 @@ index d94f811..dd4d45d 100644
          return;
      }
      if (!g_shadow_frontend.write_fifo(fragment) ||
-@@ -842,130 +1339,1516 @@ void shadow_transform_observer(
+@@ -842,130 +1339,1517 @@ void shadow_transform_observer(
      }
  }
  #endif
@@ -2214,6 +2214,7 @@ index d94f811..dd4d45d 100644
 +                                    const void* data, u32 format, u16 entries,
 +                                    u32 object_id, u32 data_version);
 +static void audio_open_stream();
++static void audio_note_device();
 +static std::atomic<bool> g_audio_reopen_pending{false};
 +
 +void aurora_backend_set_copy_destination_guest(u32 guest_address,
@@ -2342,7 +2343,7 @@ index d94f811..dd4d45d 100644
          }
          std::fprintf(stderr, "[trace] recording armed path=%s frames=%llu:%llu\n",
                       g_trace_path.c_str(), g_trace_first_frame,
-@@ -1040,17 +2923,24 @@ bool dol_aurora_initialize(int argc, char** argv,
+@@ -1040,17 +2924,24 @@ bool dol_aurora_initialize(int argc, char** argv,
      g_audio_sample_rate = 32000;
  
      if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -2378,7 +2379,7 @@ index d94f811..dd4d45d 100644
      } else {
          std::fprintf(stderr, "[audio] SDL audio initialization failed: %s\n", SDL_GetError());
      }
-@@ -1069,7 +2959,11 @@ static void flush_gxcore_gap_counters() {
+@@ -1069,7 +2960,11 @@ static void flush_gxcore_gap_counters() {
  #if GXRUNTIME_HAS_AURORA_RECOMP
      if (!g_gx_core_enabled)
          return;
@@ -2391,7 +2392,7 @@ index d94f811..dd4d45d 100644
      struct {
          const char* name;
          unsigned long long value;
-@@ -1106,18 +3000,407 @@ static void flush_gxcore_gap_counters() {
+@@ -1106,18 +3001,407 @@ static void flush_gxcore_gap_counters() {
          gap_report_add("gxcore", "submit_rejected", "", 0,
                         "draw rejected by the gxcore consumer", g_core_rejected);
  #else
@@ -2680,11 +2681,9 @@ index d94f811..dd4d45d 100644
 +    return "MetalFX";
 +#else
 +    return "FSR 1";
- #endif
- }
- 
--void dol_aurora_flush_gap_report(void) {
--    flush_gxcore_gap_counters();
++#endif
++}
++
 +void dol_aurora_set_render_height(int lines) {
 +    aurora::window::set_frame_buffer_scale(0.f);
 +    aurora::window::set_frame_buffer_height(lines > 0 ? lines : 0);
@@ -2744,9 +2743,11 @@ index d94f811..dd4d45d 100644
 +    return aurora_metal_screen_refresh(&min_hz, &max_hz, &variable, &follows) && variable != 0;
 +#else
 +    return false;
-+#endif
-+}
-+
+ #endif
+ }
+ 
+-void dol_aurora_flush_gap_report(void) {
+-    flush_gxcore_gap_counters();
 +int dol_aurora_frame_rate_choices(int* out, int max) {
 +    std::vector<int> rates{60};
 +    for (const int hz : frame_rate::display_rates())
@@ -2803,7 +2804,7 @@ index d94f811..dd4d45d 100644
          aurora::gfx::efb_readback::set_continuous(true);
          aurora_request_framebuffer_readback();
      }
-@@ -1162,15 +3445,82 @@ bool aurora_backend_should_quit(void) {
+@@ -1162,15 +3446,82 @@ bool aurora_backend_should_quit(void) {
      return g_should_quit;
  }
  
@@ -2887,7 +2888,7 @@ index d94f811..dd4d45d 100644
      // TEMP DIAG: per-frame gxcore gap-counter deltas so a live
      // goal celebration reveals which skip reason dominates (missing_vcd /
      // "projection never captured" vertex_decode_failures / cull_all_draws vs.
-@@ -1197,12 +3547,21 @@ void aurora_backend_present(void) {
+@@ -1197,12 +3548,21 @@ void aurora_backend_present(void) {
      }
  #endif
      if (g_frame_open) {
@@ -2911,7 +2912,7 @@ index d94f811..dd4d45d 100644
          const std::uint8_t* rgba = nullptr;
          std::uint32_t w = 0;
          std::uint32_t h = 0;
-@@ -1212,6 +3571,131 @@ void aurora_backend_present(void) {
+@@ -1212,6 +3572,131 @@ void aurora_backend_present(void) {
          }
      }
      ++g_present_count;
@@ -3043,7 +3044,7 @@ index d94f811..dd4d45d 100644
      if (g_frame_pacing_log &&
          (g_present_count <= 10 || (g_present_count % 60) == 0)) {
          const AuroraStats* stats = aurora_get_stats();
-@@ -1432,6 +3916,7 @@ void aurora_backend_present(void) {
+@@ -1432,6 +3917,7 @@ void aurora_backend_present(void) {
      const unsigned long long present_fifo = g_fifo_bytes;
      g_fifo_bytes = 0;
      poll_events();
@@ -3051,7 +3052,7 @@ index d94f811..dd4d45d 100644
      if (!g_should_quit) {
          g_frame_open = aurora_begin_frame();
  #if GXRUNTIME_HAS_AURORA_RECOMP
-@@ -1447,6 +3932,13 @@ void aurora_backend_present(void) {
+@@ -1447,6 +3933,13 @@ void aurora_backend_present(void) {
      if (g_graphics_log && present_fifo > 50000ull)
          std::fprintf(stderr, "[gfx] LARGE present=%llu fifo_this_interval=%llu\n",
                       g_present_count, present_fifo);
@@ -3065,7 +3066,7 @@ index d94f811..dd4d45d 100644
  }
  
  void aurora_backend_mark_gx_begin(void) {
-@@ -1482,7 +3974,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
+@@ -1482,7 +3975,13 @@ void aurora_backend_gx_write(u64 value, u8 size) {
          return;
      g_fifo_bytes += size;
  #if GXRUNTIME_HAS_AURORA_RECOMP
@@ -3080,7 +3081,7 @@ index d94f811..dd4d45d 100644
      // Record AFTER the shadow write so MEM_UPDATEs its resolves emitted
      // precede this GX_WRITE in the trace (replay reads them first), and
      // BEFORE the live-Aurora forwarding below so the pristine value is
-@@ -1673,6 +4171,7 @@ void aurora_backend_set_guest_address_resolver(
+@@ -1673,6 +4172,7 @@ void aurora_backend_set_guest_address_resolver(
              &frontend_resolver, frontend_guest_address_resolver_bridge,
              nullptr);
          g_shadow_frontend.reset(&frontend_resolver);
@@ -3088,7 +3089,7 @@ index d94f811..dd4d45d 100644
          g_shadow_frontend.set_packet_drain_enabled(g_shadow_frontend_enabled);
          g_shadow_packet_sink.reset();
          // Resolve packet guest addresses to host bytes through the frontend's
-@@ -1737,6 +4236,7 @@ void aurora_backend_set_xfb_black(bool black) {
+@@ -1737,6 +4237,7 @@ void aurora_backend_set_xfb_black(bool black) {
  }
  
  bool aurora_backend_pad_init(void) {
@@ -3096,7 +3097,7 @@ index d94f811..dd4d45d 100644
      if (PADInit() == FALSE)
          return false;
  
-@@ -1780,6 +4280,7 @@ bool aurora_backend_pad_init(void) {
+@@ -1780,6 +4281,7 @@ bool aurora_backend_pad_init(void) {
  }
  
  u32 aurora_backend_pad_read(DolPadState state[4]) {
@@ -3104,7 +3105,7 @@ index d94f811..dd4d45d 100644
      PADStatus status[4]{};
      const u32 motor_mask = PADRead(status);
      for (u32 i = 0; i < 4; i++) {
-@@ -1796,25 +4297,76 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
+@@ -1796,25 +4298,77 @@ u32 aurora_backend_pad_read(DolPadState state[4]) {
              .error = status[i].err,
          };
      }
@@ -3176,19 +3177,53 @@ index d94f811..dd4d45d 100644
 +    if (g_audio_queue_log)
 +        std::fprintf(stderr, "[audio-queue] prebuffer_ms=%d max_queue_ms=%d\n",
 +                     g_audio_prebuffer_ms, g_audio_max_queue_ms);
++    audio_note_device();
 +}
 +
  void aurora_backend_audio_set_sample_rate(u32 sample_rate) {
      if (sample_rate != 48000)
          sample_rate = 32000;
-@@ -1836,18 +4388,51 @@ void aurora_backend_audio_set_sample_rate(u32 sample_rate) {
+@@ -1836,18 +4390,84 @@ void aurora_backend_audio_set_sample_rate(u32 sample_rate) {
                       g_audio_sample_rate);
  }
  
++// What the stream was opened against, so a change can be noticed even when SDL
++// raises no event. On this Deck, restarting PipeWire re-creates the sink and
++// the event watch never fired: polling the default device is what caught it.
++static int g_audio_device_rate = 0;
++static int g_audio_device_channels = 0;
++
++static void audio_note_device() {
++    SDL_AudioSpec device{};
++    int frames = 0;
++    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, &frames))
++        return;
++    g_audio_device_rate = device.freq;
++    g_audio_device_channels = device.channels;
++}
++
 +static void audio_rebind_if_needed() {
-+    if (g_audio_reopen_pending.exchange(false, std::memory_order_acq_rel)) {
++    bool reopen = g_audio_reopen_pending.exchange(false, std::memory_order_acq_rel);
++    // Once a second, cheaply: does the default device still match the stream?
++    static Uint64 next_check = 0;
++    const Uint64 now = SDL_GetTicks();
++    if (!reopen && now >= next_check) {
++        next_check = now + 1000;
++        SDL_AudioSpec device{};
++        int frames = 0;
++        if (g_audio_stream != nullptr &&
++            SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, &frames) &&
++            (device.freq != g_audio_device_rate || device.channels != g_audio_device_channels)) {
++            reopen = true;
++        } else if (g_audio_device_rate == 0) {
++            g_audio_device_rate = device.freq;
++            g_audio_device_channels = device.channels;
++        }
++    }
++    if (reopen) {
 +        std::fprintf(stderr, "[audio] output device changed, reopening the stream\n");
 +        audio_open_stream();
++        audio_note_device();
 +    }
 +}
 +
@@ -3235,7 +3270,7 @@ index d94f811..dd4d45d 100644
      while (queued > max_queued_bytes && waited_ms < 20u) {
          g_audio_throttle_count++;
          if (g_audio_queue_log &&
-@@ -1860,11 +4445,56 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1860,11 +4480,56 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                           max_queued_bytes);
          SDL_Delay(1);
          waited_ms++;
@@ -3292,7 +3327,7 @@ index d94f811..dd4d45d 100644
      if (g_audio_queue_log &&
          (g_audio_push_count <= 16 || (g_audio_push_count % 4000) == 0 ||
           (low_queue && g_audio_push_count - g_audio_low_log_push >= 4000))) {
-@@ -1876,6 +4506,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1876,6 +4541,21 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
                       g_audio_push_count, queued, queued + bytes,
                       g_audio_playing ? 1u : 0u, g_audio_throttle_count);
      }
@@ -3314,7 +3349,7 @@ index d94f811..dd4d45d 100644
      if (!SDL_PutAudioStreamData(g_audio_stream, samples, bytes))
          std::fprintf(stderr, "[audio] failed to queue samples: %s\n", SDL_GetError());
      else if (!g_audio_playing && queued + bytes >= prebuffer_bytes) {
-@@ -1886,10 +4531,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
+@@ -1886,10 +4566,455 @@ void aurora_backend_audio_push(const s16* samples, u32 frames) {
      }
  }
  
@@ -3770,7 +3805,7 @@ index d94f811..dd4d45d 100644
      const DolPlatformOps ops = {
          .should_quit = aurora_backend_should_quit,
          .present = aurora_backend_present,
-@@ -1918,6 +5008,7 @@ void install_platform_ops() {
+@@ -1918,6 +5043,7 @@ void install_platform_ops() {
          .audio_set_sample_rate = aurora_backend_audio_set_sample_rate,
          .audio_push = aurora_backend_audio_push,
      };
@@ -10816,7 +10851,7 @@ index c8c9549..632b2b9 100644
 -
 -#endif
 diff --git a/graphics/aurora/lib/window.cpp b/graphics/aurora/lib/window.cpp
-index 74864c3..1de04c0 100644
+index 74864c3..e84bb3b 100644
 --- a/graphics/aurora/lib/window.cpp
 +++ b/graphics/aurora/lib/window.cpp
 @@ -1,3 +1,4 @@
@@ -11170,20 +11205,29 @@ index 74864c3..1de04c0 100644
    const float scale = SDL_GetWindowDisplayScale(g_window);
    return {
        .width = static_cast<uint32_t>(width),
-@@ -448,6 +659,12 @@ bool is_paused() noexcept {
+@@ -445,9 +656,20 @@ bool is_paused() noexcept {
+   if ((flags & SDL_WINDOW_HIDDEN) != 0u) {
+     return true;
+   }
++  // Coming back from another window (or another session entirely, as the
++  // Deck's Big Picture switch does) can leave the pacing measured against a
++  // throttled compositor: measure the refresh again on every regain, not just
++  // the first one.
++  const bool focused = (flags & SDL_WINDOW_INPUT_FOCUS) != 0u;
++  static bool s_was_focused = false;
++  if (focused != s_was_focused) {
++    s_was_focused = focused;
++    if (focused)
++      aurora_request_refresh_probe();
++  }
    // Wait until the window has received focus before respecting pauseOnFocusLost
    if (!g_gotFocus) {
-     g_gotFocus = (flags & SDL_WINDOW_INPUT_FOCUS) != 0u;
-+    if (g_gotFocus) {
-+      // Coming back from another window (or another session entirely, as the
-+      // Deck's Big Picture switch does) can leave the pacing measured against
-+      // a throttled compositor: measure again now that we have focus.
-+      aurora_request_refresh_probe();
-+    }
+-    g_gotFocus = (flags & SDL_WINDOW_INPUT_FOCUS) != 0u;
++    g_gotFocus = focused;
      return false;
    }
    return g_config.pauseOnFocusLost && ((flags & SDL_WINDOW_INPUT_FOCUS) == 0u || (flags & SDL_WINDOW_MINIMIZED) != 0u);
-@@ -481,13 +698,122 @@ void set_title(const char* title) {
+@@ -481,13 +703,122 @@ void set_title(const char* title) {
    TRY_WARN(SDL_SetWindowTitle(g_window, title), "Failed to set window title: {}", SDL_GetError());
  }
  
@@ -11307,7 +11351,7 @@ index 74864c3..1de04c0 100644
    TRY_WARN(SDL_RestoreWindow(g_window), "Failed to un-maximize window: {}", SDL_GetError());
    TRY_WARN(SDL_SetWindowSize(g_window, width, height), "Failed to set window size: {}", SDL_GetError());
  }
-@@ -524,6 +850,26 @@ void set_frame_buffer_scale(float scale) {
+@@ -524,6 +855,26 @@ void set_frame_buffer_scale(float scale) {
    request_frame_buffer_resize();
  }
  
