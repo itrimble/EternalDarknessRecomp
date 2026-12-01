@@ -938,13 +938,20 @@ bool read_pad(DolPadState* state) {
         std::fprintf(stderr, "[controls] fast-forward %s at frame %llu\n",
                      fast ? "on" : "off", g_frame.load());
     DolPadState s{};
+    // A controller in hand is the input. Steam's Desktop Mode layout also sends
+    // keyboard and mouse events for the pad (its A arrives as Enter, which is
+    // the pause key, so pressing A paused the game on a Deck), therefore the
+    // keyboard and mouse actions are ignored while a pad is connected.
+    // ED_KEYS_WITH_PAD=1 restores mixed keyboard-and-pad control.
+    static const bool keys_with_pad = std::getenv("ED_KEYS_WITH_PAD") != nullptr;
+    const bool keys = keys_with_pad || pad == nullptr;
     // The main stick first: toggled sprint ends when you stop moving.
     int x = stick(pad, SDL_GAMEPAD_AXIS_LEFTX, false);
     int y = stick(pad, SDL_GAMEPAD_AXIS_LEFTY, true);
-    if (key_down(SDL_SCANCODE_A)) x = -127;
-    if (key_down(SDL_SCANCODE_D)) x = 127;
-    if (key_down(SDL_SCANCODE_W)) y = 127;
-    if (key_down(SDL_SCANCODE_S)) y = -127;
+    if (keys && key_down(SDL_SCANCODE_A)) x = -127;
+    if (keys && key_down(SDL_SCANCODE_D)) x = 127;
+    if (keys && key_down(SDL_SCANCODE_W)) y = 127;
+    if (keys && key_down(SDL_SCANCODE_S)) y = -127;
     check_debug_combo(pad);
     const Uint64 now = SDL_GetTicks();
     if (x != 0 || y != 0)
@@ -955,7 +962,7 @@ bool read_pad(DolPadState* state) {
         g_toggled[kSprint] = false;
     // The mouse's bindings in play only; the game's menus have their own
     // (mouse_to_pad).
-    read_play_mouse(!g_game_menu.load(std::memory_order_relaxed) && !tome && hle_game_mode() == 2);
+    read_play_mouse(keys && !g_game_menu.load(std::memory_order_relaxed) && !tome && hle_game_mode() == 2);
     for (int a = 0; a < kActionCount; a++) {
         // In toggle mode only the first button and the key toggle; a second
         // button (Modern's bumpers) is a plain hold, so it pages menus once.
@@ -964,9 +971,9 @@ bool read_pad(DolPadState* state) {
         const int* inputs = pad_inputs(a);
         int v = live_value(pad, inputs[0]);
         const int held = live_value(pad, inputs[1]);
-        if (key_down(g_bindings[a].key) && !(fast && g_bindings[a].key == SDL_SCANCODE_TAB))
+        if (keys && key_down(g_bindings[a].key) && !(fast && g_bindings[a].key == SDL_SCANCODE_TAB))
             v = 255;
-        if (mouse_down(g_bindings[a].mouse))
+        if (keys && mouse_down(g_bindings[a].mouse))
             v = 255;
         const bool toggles = !tome && toggle_mode(a);
         if (!toggles)
