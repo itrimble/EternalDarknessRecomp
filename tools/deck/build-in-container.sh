@@ -32,13 +32,13 @@ APT="build-essential cmake ninja-build pkg-config git python3 \
      libdbus-1-dev libudev-dev libgl1-mesa-dev libegl1-mesa-dev \
      libasound2-dev libpulse-dev libfreetype-dev zlib1g-dev libpng-dev"
 
+mkdir -p "$ROOT/build/deck-build"
 echo "== container ($NAME) from $IMAGE"
 if ! $RUNTIME container exists "$NAME" 2>/dev/null; then
     $RUNTIME run -d --name "$NAME" -v "$SRC:/w:z" -v "$ROOT/build/deck-build:/b:z" "$IMAGE" sleep infinity
     $RUNTIME exec "$NAME" sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $APT"
 fi
 
-mkdir -p "$ROOT/build/deck-build"
 echo "== configure"
 $RUNTIME exec "$NAME" sh -c 'cmake -S /w -B /b -G Ninja -DCMAKE_BUILD_TYPE=Release'
 
