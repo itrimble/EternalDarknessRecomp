@@ -3382,7 +3382,9 @@ extern "C" void frontend_frame(void) {
         if (back_since == 0)
             back_since = SDL_GetTicks();
         g_key_pressed[kMenu] = false;
-        if (!key(SDL_SCANCODE_ESCAPE))
+        static const bool keys_with_pad2 = std::getenv("ED_KEYS_WITH_PAD") != nullptr;
+        const bool overlay_key2 = keys_with_pad2 || !controls::pad_connected();
+        if (!overlay_key2 || !key(SDL_SCANCODE_ESCAPE))
             swallow_menu = false;
     }
     const bool back = held[kMenu];
@@ -3460,7 +3462,13 @@ extern "C" void frontend_frame(void) {
         std::fill(std::begin(g_key_pressed), std::end(g_key_pressed), false);
         return;
     }
-    const bool menu_held = key(SDL_SCANCODE_ESCAPE);
+    // Steam's Desktop Mode layout sends Escape for the pad's B, and Escape
+    // opens this overlay: pressing B opened the menu on top of the game's own
+    // B. With a controller connected the overlay opens from the pad's button
+    // only; ED_KEYS_WITH_PAD=1 keeps the keyboard working alongside it.
+    static const bool keys_with_pad = std::getenv("ED_KEYS_WITH_PAD") != nullptr;
+    const bool overlay_key = keys_with_pad || !controls::pad_connected();
+    const bool menu_held = overlay_key && key(SDL_SCANCODE_ESCAPE);
     const bool press = (menu_held && !menu_was_held) || g_key_pressed[kMenu] || back_tap;
     menu_was_held = menu_held;
     std::fill(std::begin(g_key_pressed), std::end(g_key_pressed), false);
