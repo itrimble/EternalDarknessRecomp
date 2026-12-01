@@ -236,6 +236,16 @@ void quickstate_init(void) {
     const char* path = getenv("ED_QUICKSTATE");
     snprintf(g_path, sizeof g_path, "%s",
              path != NULL && path[0] != '\0' ? path : QS_DEFAULT_PATH);
+    // States live beside the working directory. Print where that resolves, so a
+    // "my save vanished" report can be answered from the log instead of guessed:
+    // launched from another folder, the game writes its states there instead.
+    {
+        char resolved[QS_PATH_MAX];
+        if (realpath(g_path, resolved) != NULL)
+            fprintf(stderr, "[quick] states: %s\n", resolved);
+        else if (getcwd(resolved, sizeof resolved) != NULL)
+            fprintf(stderr, "[quick] states: %s/%s (not created yet)\n", resolved, g_path);
+    }
     g_queue_count = 0;
     g_quickstate_pending = 0;
     const char* save_at = getenv("ED_QUICKSAVE_AT_BLOCK");
